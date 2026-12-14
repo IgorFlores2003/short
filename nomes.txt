@@ -1,0 +1,51 @@
+# Nomes próprios usados em TODOS os vídeos. Um por linha.
+# Para corrigir um erro recorrente do Whisper: errado=certo
+# Linhas começando com # são comentários.
+
+# Harry Potter (dublagem pt-BR)
+Harry Potter
+Rony Weasley
+Hermione Granger
+Draco Malfoy
+Hagrid
+Dumbledore
+Voldemort
+Snape
+Minerva McGonagall
+Neville Longbottom
+Quirrell
+Filch
+Dursley
+Dudley
+Hogwarts
+Grifinória
+Sonserina
+Lufa-Lufa
+Corvinal
+Quadribol
+Gringotes
+Beco Diagonal
+Hedwiges
+Fofo
+Norberto
+Pedra Filosofal
+Nicolau Flamel
+Olivaras
+Malfoi=Malfoy
+Malfoy's=Malfoy
+Hogwards=Hogwarts
+Hoguarts=Hogwarts
+Hagride=Hagrid
+Dumbledor=Dumbledore
+Voldemorte=Voldemort
+Traco=Draco
+Nape=Snape
+Serina=Sonserina
+Gryffinoria=Grifinória
+Gryffindor=Grifinória
+Ringots=Gringotes
+Covinal=Corvinal
+Dusley=Dursley
+Ronny=Rony
+Olivares=Olivaras
+Nicolá=Nicolau

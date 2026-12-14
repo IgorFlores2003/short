@@ -1,0 +1,25 @@
+# Python
+venv/
+__pycache__/
+*.pyc
+
+# Node / Angular (frontend/dist é gerado por "npm run build")
+frontend/node_modules/
+frontend/dist/
+frontend/.angular/
+
+# Resultados e arquivos pesados (vídeos, transcrições, áudio)
+saida/
+*.mp4
+*.mov
+*.mkv
+*.npy
+
+# Músicas: nunca versionar (direitos autorais); só o LEIAME fica
+musicas/*
+!musicas/LEIAME.txt
+
+# macOS e editores
+.DS_Store
+.idea/
+.vscode/

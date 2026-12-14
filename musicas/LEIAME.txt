@@ -1,0 +1,8 @@
+Coloque aqui as músicas de fundo (mp3, m4a, wav, ogg, flac).
+
+USE SOMENTE música liberada para o seu canal:
+  - Biblioteca de Áudio do YouTube (YouTube Studio > Biblioteca de áudio > aba "Música")
+  - faixas com licença que permita uso comercial, seguindo a atribuição pedida
+
+NÃO use músicas de artistas conhecidos: geram reivindicação de direitos autorais.
+O gerador alterna as faixas entre os Shorts e abaixa o volume quando há fala.
