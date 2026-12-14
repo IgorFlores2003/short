@@ -156,15 +156,20 @@ def iniciar_job(titulo, cmd):
     with trava:
         if job["rodando"]:
             return False
-        job.update(rodando=True, log=[], titulo=titulo, fim=0, ok=None,
+        job.update(rodando=True, log=[], titulo=titulo, fim=0, ok=None, parado=False,
                    progresso={"etapa": -1, "pct": 0, "texto": "Iniciando", "restante": None, "decorrido": 0})
-        so_render = any("refazer.py" in str(x) for x in cmd)
-        if so_render:
+        pedido = any("pedido.py" in str(x) for x in cmd)
+        so_render = pedido or any("refazer.py" in str(x) for x in cmd)
+        if pedido:
+            qtd = 1
+        elif so_render:
             qtd = len([x for x in str(cmd[-1]).split(",") if x]) or 5
         else:
             qtd = int(cmd[cmd.index("--qtd") + 1]) if "--qtd" in cmd else 5
         _est.clear()
         _est.update(_novo_est(so_render, qtd))
+        if pedido:
+            _est["skip"] = {0, 1}   # só a busca da IA e a renderização
 
     def leitor():
         p = subprocess.Popen(cmd, cwd=RAIZ, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -214,8 +219,19 @@ def projetos():
                 t = d / f"short_{i:02d}.txt"
                 shorts.append({"i": i, "texto": t.read_text() if t.exists() else "", "arquivo": f.name if f.exists() else None,
                                "v": int(f.stat().st_mtime) if f.exists() else 0, **c})
-            out.append({"nome": d.name, "shorts": shorts})
+            try:
+                meta = json.loads((d / "meta.json").read_text())
+            except (OSError, ValueError):
+                meta = {}
+            out.append({"nome": d.name, "shorts": shorts, "fonte": meta.get("fonte", "Arial Black"),
+                        "sync": meta.get("sync", 0), "vol_voz": meta.get("vol_voz", 0),
+                        "vol_musica": meta.get("vol_musica", 0), "filtro": meta.get("filtro", "Nenhum")})
     return out
+
+
+def nomes_fontes():
+    import gerador
+    return list(gerador.listar_fontes())
 
 
 def perfil():
@@ -256,9 +272,58 @@ class H(BaseHTTPRequestHandler):
                 return self._json(gerador.legendas_do_short(pasta, int(q.get("i", ["1"])[0])))
             except (ValueError, IndexError, OSError):
                 return self._json({"erro": "legendas indisponíveis"}, 400)
+        if self.path.startswith("/api/original?"):   # vídeo de origem, sem legendas (prévia ao editar legendas)
+            q = parse_qs(urlparse(self.path).query)
+            pasta = (SAIDA / q.get("pasta", [""])[0]).resolve()
+            try:
+                f = Path(json.loads((pasta / "meta.json").read_text())["video"])
+            except (OSError, ValueError, KeyError):
+                f = None
+            if SAIDA.resolve() not in pasta.parents or not f or not f.is_file():
+                return self._json({"erro": "não encontrado"}, 404)
+            return self.servir(f)
+        if self.path.startswith("/api/fonte-arquivo?"):   # para a prévia das legendas usar a mesma fonte
+            import gerador
+            nome = parse_qs(urlparse(self.path).query).get("nome", [""])[0]
+            arq = gerador.listar_fontes().get(nome)
+            if not arq or not Path(arq).is_file():
+                return self._json({"erro": "não encontrado"}, 404)
+            b = Path(arq).read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "font/ttf")
+            self.send_header("Content-Length", str(len(b)))
+            self.send_header("Cache-Control", "max-age=3600")
+            self.end_headers()
+            return self.wfile.write(b)
+        if self.path.startswith("/api/previa?"):
+            q = parse_qs(urlparse(self.path).query)
+            pasta = (SAIDA / q.get("pasta", [""])[0]).resolve()
+            if SAIDA.resolve() not in pasta.parents or not (pasta / "selecao.json").exists():
+                return self._json({"erro": "pasta"}, 400)
+            try:
+                import gerador
+                meta = json.loads((pasta / "meta.json").read_text())
+                itens = json.loads((pasta / "selecao.json").read_text())
+                vivos = [c for c in itens if not c.get("excluido")]
+                c = dict(itens[int(q.get("i", ["1"])[0]) - 1] if q.get("i") else
+                         (vivos[0] if vivos else {"inicio": 60.0, "fim": 120.0, "comentario": "Exemplo de comentário"}))
+                segs = json.loads((pasta / "transcricao.json").read_text())
+                words = [w for sg in segs for w in sg["words"]]
+                gerador.definir_fonte(meta.get("fonte"))
+                png = pasta / ".previa.png"
+                gerador.previa(Path(meta["video"]), c, words, png, meta.get("modo", "fundo"), meta)
+                b = png.read_bytes()
+            except Exception:
+                return self._json({"erro": "prévia indisponível"}, 500)
+            self.send_response(200)
+            self.send_header("Content-Type", "image/png")
+            self.send_header("Content-Length", str(len(b)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            return self.wfile.write(b)
         if self.path == "/api/estado":
-            self._json({"job": {"rodando": job["rodando"], "titulo": job["titulo"],
-                                "log": job["log"][-200:], "ok": job["ok"],
+            self._json({"fontes": nomes_fontes(), "job": {"rodando": job["rodando"], "titulo": job["titulo"],
+                                "log": job["log"][-200:], "ok": job["ok"], "parado": job.get("parado", False),
                                 "progresso": progresso_atual()},
                         "projetos": projetos(), "perfil": perfil()})
         elif self.path.startswith("/media/"):
@@ -290,6 +355,9 @@ class H(BaseHTTPRequestHandler):
         f = (SAIDA / rel).resolve()
         if SAIDA.resolve() not in f.parents or not f.is_file():
             return self._json({"erro": "não encontrado"}, 404)
+        self.servir(f)
+
+    def servir(self, f):
         tam = f.stat().st_size
         ini, fim = 0, tam - 1
         m = re.match(r"bytes=(\d*)-(\d*)", self.headers.get("Range", ""))
@@ -337,11 +405,11 @@ class H(BaseHTTPRequestHandler):
                 return self._json({"erro": "Vídeo não encontrado."}, 400)
             garantir_ollama()
             qtd = max(1, min(20, int(d.get("qtd") or 5)))
-            mn = max(10, min(120, int(d.get("min") or 20)))
-            mx = max(mn + 10, min(180, int(d.get("max") or 55)))
+            mn = max(10, min(120, int(d.get("min") or 60)))
+            mx = max(mn, min(180, int(d.get("max") or 60)))
             cmd = [PY, "-u", "gerador.py", str(v), "--sem-abrir",
                    "--qtd", str(qtd), "--min", str(mn), "--max", str(mx),
-                   "--modelo-whisper", d.get("modelo", "small"),
+                   "--modelo-whisper", d.get("modelo", "medium"),
                    "--modo", "preencher" if d.get("modo") == "preencher" else "fundo",
                    "--nomes", str(d.get("nomes", "")),
                    "--musica", "nenhuma" if d.get("musica") == "nenhuma" else "auto"]
@@ -359,22 +427,95 @@ class H(BaseHTTPRequestHandler):
                 c.pop("emoji", None)
             sel.write_text(json.dumps(itens, ensure_ascii=False, indent=2))
             return self._json({"ok": True})
+        if self.path == "/api/fonte/adicionar":
+            import base64
+            import binascii
+            import gerador
+            from PIL import ImageFont
+            nome = Path(str(d.get("nome", ""))).name
+            ext = Path(nome).suffix.lower()
+            try:
+                dados = base64.b64decode(d.get("dados", ""), validate=True)
+            except (binascii.Error, ValueError):
+                return self._json({"erro": "arquivo inválido"}, 400)
+            if ext not in (".ttf", ".otf") or not 1000 < len(dados) < 20_000_000:
+                return self._json({"erro": "Use um arquivo .ttf ou .otf."}, 400)
+            gerador.PASTA_FONTES.mkdir(exist_ok=True)
+            destino = gerador.PASTA_FONTES / re.sub(r"[^\w .-]", "_", nome)
+            destino.write_bytes(dados)
+            try:
+                ImageFont.truetype(str(destino), 40)
+            except OSError:
+                destino.unlink(missing_ok=True)
+                return self._json({"erro": "Não consegui abrir essa fonte."}, 400)
+            return self._json({"ok": True, "fonte": destino.stem})
+        if self.path == "/api/fonte":
+            pasta = (SAIDA / d["pasta"]).resolve()
+            if SAIDA.resolve() not in pasta.parents or not (pasta / "meta.json").exists():
+                return self._json({"erro": "pasta"}, 400)
+            import gerador
+            if d.get("fonte") not in gerador.listar_fontes():
+                return self._json({"erro": "fonte"}, 400)
+            mf = pasta / "meta.json"
+            meta = json.loads(mf.read_text())
+            meta["fonte"] = d["fonte"]
+            mf.write_text(json.dumps(meta))
+            return self._json({"ok": True})
+        if self.path == "/api/ajustes":
+            pasta = (SAIDA / d["pasta"]).resolve()
+            if SAIDA.resolve() not in pasta.parents or not (pasta / "meta.json").exists():
+                return self._json({"erro": "pasta"}, 400)
+            import gerador
+            mf = pasta / "meta.json"
+            meta = json.loads(mf.read_text())
+            for k in ("vol_voz", "vol_musica"):
+                if k in d:
+                    meta[k] = max(-20, min(20, int(d[k])))
+            if "filtro" in d:
+                if d["filtro"] not in gerador.FILTROS:
+                    return self._json({"erro": "filtro"}, 400)
+                meta["filtro"] = d["filtro"]
+            mf.write_text(json.dumps(meta))
+            return self._json({"ok": True})
+        if self.path == "/api/sync":
+            pasta = (SAIDA / d["pasta"]).resolve()
+            if SAIDA.resolve() not in pasta.parents or not (pasta / "meta.json").exists():
+                return self._json({"erro": "pasta"}, 400)
+            mf = pasta / "meta.json"
+            meta = json.loads(mf.read_text())
+            meta["sync"] = round(max(-2.0, min(2.0, float(d["sync"]))), 2)
+            mf.write_text(json.dumps(meta))
+            return self._json({"ok": True})
         if self.path == "/api/excluir":
             pasta = (SAIDA / d["pasta"]).resolve()
             if SAIDA.resolve() not in pasta.parents or not (pasta / "selecao.json").exists():
                 return self._json({"erro": "pasta"}, 400)
             if job["rodando"]:
                 return self._json({"ok": False})
-            i = int(d["i"])
             sel = pasta / "selecao.json"
             itens = json.loads(sel.read_text())
-            if not 1 <= i <= len(itens):
-                return self._json({"erro": "índice"}, 400)
-            itens[i - 1]["excluido"] = True   # mantém a numeração dos demais Shorts
+            if d.get("todos"):
+                alvo = list(range(1, len(itens) + 1))
+            else:
+                alvo = [int(d["i"])]
+                if not 1 <= alvo[0] <= len(itens):
+                    return self._json({"erro": "índice"}, 400)
+            for i in alvo:
+                itens[i - 1]["excluido"] = True   # mantém a numeração dos demais Shorts
+                for ext in ("mp4", "txt"):
+                    (pasta / f"short_{i:02d}.{ext}").unlink(missing_ok=True)
             sel.write_text(json.dumps(itens, ensure_ascii=False, indent=2))
-            for ext in ("mp4", "txt"):
-                (pasta / f"short_{i:02d}.{ext}").unlink(missing_ok=True)
             return self._json({"ok": True})
+        if self.path == "/api/pedido":
+            pasta = (SAIDA / d["pasta"]).resolve()
+            desc = str(d.get("descricao", "")).strip()[:300]
+            if SAIDA.resolve() not in pasta.parents or not (pasta / "transcricao.json").exists():
+                return self._json({"erro": "pasta"}, 400)
+            if len(desc) < 3:
+                return self._json({"erro": "Descreva a cena."}, 400)
+            garantir_ollama()
+            ok = iniciar_job("Procurando a cena pedida", [PY, "-u", "pedido.py", str(pasta), desc])
+            return self._json({"ok": ok})
         if self.path == "/api/renderizar":
             pasta = (SAIDA / d["pasta"]).resolve()
             if SAIDA.resolve() not in pasta.parents:
@@ -398,6 +539,7 @@ class H(BaseHTTPRequestHandler):
             return self._json({"ok": True})
         if self.path == "/api/parar":
             if job["proc"]:
+                job["parado"] = True
                 job["proc"].terminate()
             return self._json({"ok": True})
         if self.path == "/api/abrir":

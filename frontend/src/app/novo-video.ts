@@ -25,7 +25,7 @@ import { ApiService } from './api.service';
         <label>Qualidade da transcrição
           <select (change)="modelo.set(valor($event))">
             <option value="small" [selected]="modelo() === 'small'">Rápida (small)</option>
-            <option value="medium" [selected]="modelo() === 'medium'">Melhor (medium, mais lenta)</option>
+            <option value="medium" [selected]="modelo() === 'medium'">Recomendada (medium, tempos mais precisos)</option>
             <option value="base" [selected]="modelo() === 'base'">Muito rápida (base)</option>
           </select></label>
         <label>Enquadramento
@@ -52,17 +52,17 @@ export class NovoVideo {
   private api = inject(ApiService);
   video = signal('');
   qtd = signal(5);
-  min = signal(20);
-  max = signal(55);
-  modelo = signal('small');
+  min = signal(60);
+  max = signal(60);
+  modelo = signal('medium');
   modo = signal('fundo');
   nomes = signal('');
   musica = signal('auto');
   ocupado = computed(() => this.api.estado()?.job.rodando ?? false);
 
   ajustar() {
-    this.min.set(Math.max(10, Math.min(120, Math.round(this.min()) || 20)));
-    this.max.set(Math.max(this.min() + 10, Math.min(180, Math.round(this.max()) || 55)));
+    this.min.set(Math.max(10, Math.min(120, Math.round(this.min()) || 60)));
+    this.max.set(Math.max(this.min(), Math.min(180, Math.round(this.max()) || 60)));
   }
 
   valor(e: Event) { return (e.target as HTMLInputElement).value; }
@@ -75,8 +75,8 @@ export class NovoVideo {
     if (!this.video().trim()) { alert('Escolha um vídeo primeiro.'); return; }
     // mantém os valores dentro de limites que fazem sentido (evita Short de 1 segundo)
     this.qtd.set(Math.max(1, Math.min(20, Math.round(this.qtd()) || 5)));
-    this.min.set(Math.max(10, Math.min(120, Math.round(this.min()) || 20)));
-    this.max.set(Math.max(this.min() + 10, Math.min(180, Math.round(this.max()) || 55)));
+    this.min.set(Math.max(10, Math.min(120, Math.round(this.min()) || 60)));
+    this.max.set(Math.max(this.min(), Math.min(180, Math.round(this.max()) || 60)));
     this.api.gerar({
       video: this.video().trim(), qtd: this.qtd(), min: this.min(), max: this.max(),
       modelo: this.modelo(), modo: this.modo(), nomes: this.nomes(), musica: this.musica(),

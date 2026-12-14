@@ -2,12 +2,14 @@
 """Gerador de Shorts local: Whisper + PySceneDetect + Ollama + FFmpeg + Pillow.
 
 Uso:
-    python gerador.py [video.mp4] [--qtd 5] [--min 20] [--max 55] [--modelo-whisper small]
+    python gerador.py [video.mp4] [--qtd 5] [--min 60] [--max 60] [--modelo-whisper medium]
 Sem argumento de vídeo, abre o seletor de arquivos do macOS.
 """
 import argparse
 import json
 import re
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -500,8 +502,44 @@ def selecionar(segs, cortes, qtd, mn, mx, total, glos, energia):
 
 
 # ------------------------------------------------------------ 4. imagens PIL
+_S = "/System/Library/Fonts/Supplemental/"
+FONTES = {  # nome mostrado -> arquivo
+    "Arial Black": _S + "Arial Black.ttf",
+    "Impact": _S + "Impact.ttf",
+    "Arial Bold": _S + "Arial Bold.ttf",
+    "Verdana Bold": _S + "Verdana Bold.ttf",
+    "Trebuchet Bold": _S + "Trebuchet MS Bold.ttf",
+    "Tahoma Bold": _S + "Tahoma Bold.ttf",
+    "DIN Condensed": _S + "DIN Condensed Bold.ttf",
+    "DIN Alternate": _S + "DIN Alternate Bold.ttf",
+    "Georgia Bold": _S + "Georgia Bold.ttf",
+    "Comic Sans Bold": _S + "Comic Sans MS Bold.ttf",
+}
+_fonte_atual = FONT_BOLD
+
+
+PASTA_FONTES = Path(__file__).parent / "fontes"
+
+
+def listar_fontes():
+    """Fontes do sistema (FONTES) + as que você colocou na pasta fontes/ (.ttf/.otf). nome -> arquivo."""
+    todas = dict(FONTES)
+    if PASTA_FONTES.exists():
+        for f in sorted(PASTA_FONTES.iterdir()):
+            if f.suffix.lower() in (".ttf", ".otf") and not f.name.startswith("."):
+                todas[f.stem] = str(f)
+    return todas
+
+
+def definir_fonte(nome):
+    """Escolhe a fonte das legendas e da faixa pelo nome (inválido = padrão)."""
+    global _fonte_atual
+    arq = listar_fontes().get(nome or "")
+    _fonte_atual = arq if arq and Path(arq).is_file() else FONT_BOLD
+
+
 def fonte(tam):
-    return ImageFont.truetype(FONT_BOLD, tam)
+    return ImageFont.truetype(_fonte_atual, tam)
 
 
 def quebrar(texto, f, largura):
@@ -566,9 +604,51 @@ def img_legenda(grupo, ativa, destino):
     im.save(destino)
 
 
-def grupos_de_palavras(words, ini, fim):
-    """Agrupa as palavras faladas entre ini e fim em legendas (tempos relativos ao início do Short)."""
+def intervalos_de_fala(video, ini, fim):
+    """Trechos em que há voz de fato (VAD Silero), em segundos relativos a ini. [] se falhar."""
+    try:
+        from faster_whisper.vad import VadOptions, get_speech_timestamps
+        audio = np.frombuffer(run(["ffmpeg", "-loglevel", "error", "-ss", f"{ini:.3f}", "-t", f"{fim - ini:.3f}",
+                                   "-i", str(video), "-vn", "-ac", "1", "-ar", "16000", "-f", "f32le", "-"],
+                                  capture_output=True).stdout, dtype=np.float32)
+        ts = get_speech_timestamps(audio, VadOptions(min_silence_duration_ms=120, min_speech_duration_ms=80,
+                                                     speech_pad_ms=30))
+        return [(t["start"] / 16000, t["end"] / 16000) for t in ts]
+    except Exception:
+        return []
+
+
+def alinhar_com_fala(rel, fala, margem=0.6):
+    """Ajusta o tempo de cada palavra à voz real: o Whisper costuma marcar o início antes (ou o fim depois)
+    da fala. Início em silêncio -> vai para o começo da próxima fala; fim em silêncio -> volta ao fim da anterior."""
+    if not fala:
+        return rel
+    out, ult = [], 0.0
+    for w in rel:
+        s, e = w["start"], w["end"]
+        if not any(a <= s <= b for a, b in fala):
+            prox = [a for a, _ in fala if s < a <= s + margem]
+            if prox:
+                s = prox[0]
+        if not any(a <= e <= b for a, b in fala):
+            ant = [b for _, b in fala if e - margem <= b < e]
+            if ant and ant[-1] > s + 0.05:
+                e = ant[-1]
+        s = max(s, ult)
+        e = max(e, s + 0.08)
+        out.append({**w, "start": s, "end": e})
+        ult = s
+    return out
+
+
+def grupos_de_palavras(words, ini, fim, video=None, sync=0.0):
+    """Agrupa as palavras faladas entre ini e fim em legendas (tempos relativos ao início do Short).
+    Com video, alinha os tempos à voz real; sync (s) desloca tudo (negativo = legenda mais cedo)."""
     rel = [{**w, "start": w["start"] - ini, "end": w["end"] - ini} for w in words if ini <= w["start"] < fim]
+    if video is not None:
+        rel = alinhar_com_fala(rel, intervalos_de_fala(video, ini, fim))
+    if sync:
+        rel = [{**w, "start": max(0.0, w["start"] + sync), "end": max(0.05, w["end"] + sync)} for w in rel]
     return agrupar_palavras(rel)
 
 
@@ -593,18 +673,26 @@ def grupos_editados(legs):
 
 
 def legendas_do_short(pasta, i):
-    """Legendas de um Short: as editadas (legendas.json) ou as geradas pela transcrição."""
+    """Legendas de um Short (as editadas em legendas.json ou as da transcrição) + onde o corte começa e quanto dura."""
     pasta = Path(pasta)
     arq = pasta / "legendas.json"
     salvas = json.loads(arq.read_text()).get(str(i)) if arq.exists() else None
-    if salvas is not None:
-        return {"grupos": salvas, "editado": True}
     extra = (pasta / "nomes.txt").read_text() if (pasta / "nomes.txt").exists() else ""
     glos = Glossario.carregar(extra)
     segs = corrigir_segs(json.loads((pasta / "transcricao.json").read_text()), glos)
     words = [w for s in segs for w in s["words"]]
     c = json.loads((pasta / "selecao.json").read_text())[int(i) - 1]
-    return {"grupos": grupos_para_json(grupos_de_palavras(words, c["inicio"], c["fim"])), "editado": False}
+    try:
+        meta = json.loads((pasta / "meta.json").read_text())
+    except (OSError, ValueError):
+        meta = {}
+    video = Path(meta["video"]) if meta.get("video") and Path(meta["video"]).is_file() else None
+    fim = fim_limpo(c["inicio"], c["fim"], words, duracao(video) if video else None)
+    corte = {"inicio": c["inicio"], "duracao": round(fim - c["inicio"], 2)}
+    if salvas is not None:
+        return {"grupos": salvas, "editado": True, **corte}
+    grupos = grupos_de_palavras(words, c["inicio"], fim, video, float(meta.get("sync", 0)))
+    return {"grupos": grupos_para_json(grupos), "editado": False, **corte}
 
 
 def trilha_legendas(grupos, ini, fim, pasta):
@@ -706,27 +794,95 @@ Responda APENAS JSON: {{"titulo":"","descricao":"","hashtags":["#..."]}}""")
 
 
 # ----------------------------------------------------------- 5. render FFmpeg
-def renderizar(video, c, words, destino, modo, musica=None, legendas=None):
-    ini, fim = c["inicio"], c["fim"]
+def cadeia_base(modo, sw, sh, filtro):
+    """Parte do filtro ffmpeg que enquadra o vídeo em 1080x1920 e aplica o filtro de cor.
+    Devolve (cadeia, rótulo da saída)."""
+    if modo == "preencher":   # corta o centro para ocupar 1080x1920 inteiro
+        cadeia = f"[0:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H}[base]"
+    else:                      # fundo desfocado + vídeo inteiro no meio
+        vh = int(round(sh * W / sw / 2) * 2)
+        y = max(0, VIDEO_Y_CENTER - vh // 2)
+        cadeia = (f"[0:v]split[a][b];"
+                  f"[a]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},"
+                  f"boxblur=30:5,eq=brightness=-0.15[bg];"
+                  f"[b]scale={W}:{vh}[fg];[bg][fg]overlay=0:{y}[base]")
+    if filtro:
+        return cadeia + f";[base]{filtro}[basef]", "basef"
+    return cadeia, "base"
+
+
+FILTROS = {  # nome mostrado -> filtro ffmpeg aplicado só ao vídeo (não às legendas e à faixa)
+    "Nenhum": "",
+    "Quente": "colorbalance=rs=.08:gs=.02:bs=-.08:rm=.06:bm=-.06,eq=saturation=1.1",
+    "Frio": "colorbalance=rs=-.06:bs=.08:rm=-.05:bm=.06",
+    "Cinema": "eq=contrast=1.12:saturation=1.1:gamma=0.97,colorbalance=rs=-.04:bs=.05:rh=.05:bh=-.04",
+    "Vívido": "eq=saturation=1.5:contrast=1.08",
+    "Suave": "eq=brightness=0.04:contrast=0.92:saturation=0.9",
+    "Vintage": "curves=preset=vintage",
+    "Preto e branco": "hue=s=0,eq=contrast=1.1",
+}
+
+
+FADE = 0.5   # fade out de vídeo e áudio no fim de cada Short
+
+
+def fim_limpo(ini, fim, words, total=None):
+    """Fim do Short numa hora certa: nunca no meio de uma palavra e, de preferência, no fim de uma frase.
+    Procura o fim de frase mais próximo (até 3 s depois ou 6 s antes) e deixa uma folga curta de silêncio
+    para o fade out não pegar a fala. Sem palavras (ou sem fala no trecho), só respeita os limites do vídeo."""
+    teto = total if total else fim + 8
+    ws = [w for w in words if ini <= w["start"] < fim + 8]
+    if not [w for w in ws if w["start"] < fim]:
+        return min(fim, teto)
+    ends = (".", "?", "!", "…")
+    frases = [w["end"] for w in ws if w["w"].rstrip("\"')»”").endswith(ends)]
+    dur = fim - ini
+    limite = max(dur, 60.0) + 0.5   # não estoura o tamanho pedido para chegar ao fim da frase
+    cand = []
+    for antes, depois, minimo in ((6, 3, 0.8), (14, 8, 0.6)):   # amplia a busca se não achar fim de frase
+        cand = [e for e in frases if fim - antes <= e <= fim + depois and dur * minimo <= e - ini <= limite]
+        if cand:
+            break
+    if not cand:   # sem fim de frase: usa uma pausa natural (vírgula ou silêncio entre palavras)
+        pausas = [w["end"] for w, nx in zip(ws, ws[1:])
+                  if nx["start"] - w["end"] >= 0.35 or w["w"].endswith((",", ";", ":"))]
+        pausas += [ws[-1]["end"]] if ws else []
+        cand = [e for e in pausas if fim - 6 <= e <= fim + 4 and dur * 0.8 <= e - ini <= limite]
+    if cand:
+        alvo = min(cand, key=lambda e: abs(e - fim))
+    else:   # sem fim de frase por perto: ao menos termina a palavra em andamento
+        corte = [w for w in ws if w["start"] < fim <= w["end"]]
+        alvo = corte[0]["end"] if corte else max(w["end"] for w in ws if w["start"] < fim)
+        alvo = max(alvo, fim - 0.0) if corte else min(alvo, fim)
+    prox = min((w["start"] for w in words if w["start"] >= alvo), default=None)
+    folga = 0.5 if prox is None else max(0.0, min(0.5, prox - alvo - 0.03))
+    fim_final = alvo + folga
+    for w in ws:   # tempos de palavras podem se sobrepor: nunca corta uma palavra ao meio
+        if w["start"] < fim_final < w["end"]:
+            fim_final = w["end"] + 0.1
+    return min(fim_final, teto)
+
+
+def renderizar(video, c, words, destino, modo, musica=None, legendas=None, sync=0.0, ajustes=None):
+    """ajustes: {'vol_voz': dB, 'vol_musica': dB, 'filtro': nome de FILTROS}."""
+    aj = ajustes or {}
+    vol_voz = max(-20.0, min(20.0, float(aj.get("vol_voz", 0))))
+    vol_mus = max(-20.0, min(20.0, float(aj.get("vol_musica", 0))))
+    filtro = FILTROS.get(aj.get("filtro") or "", "")
+    ini = c["inicio"]
+    fim = fim_limpo(ini, c["fim"], words, duracao(video))
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         faixa = tmp / "faixa.png"
         faixa_comentario(c["comentario"], faixa)
-        grupos = grupos_editados(legendas) if legendas is not None else grupos_de_palavras(words, ini, fim)
+        grupos = grupos_editados(legendas) if legendas is not None else grupos_de_palavras(words, ini, fim, video, sync)
         lista = trilha_legendas(grupos, ini, fim, tmp)
         sw, sh = dimensoes(video)
-        if modo == "preencher":   # corta o centro para ocupar 1080x1920 inteiro
-            principal = f"[0:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H}[base]"
-            cadeia = principal
-        else:                      # fundo desfocado + vídeo inteiro no meio
-            vh = int(round(sh * W / sw / 2) * 2)
-            y = max(0, VIDEO_Y_CENTER - vh // 2)
-            cadeia = (f"[0:v]split[a][b];"
-                      f"[a]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H},"
-                      f"boxblur=30:5,eq=brightness=-0.15[bg];"
-                      f"[b]scale={W}:{vh}[fg];[bg][fg]overlay=0:{y}[base]")
-        cadeia += (f";[base][1:v]overlay=0:{BAND_TOP}[v1]"
-                   f";[2:v]fps=30,format=rgba[leg];[v1][leg]overlay=0:{SUB_Y}:shortest=1[v]")
+        cadeia, topo = cadeia_base(modo, sw, sh, filtro)
+        cadeia += (f";[{topo}][1:v]overlay=0:{BAND_TOP}[v1]"
+                   f";[2:v]fps=30,format=rgba[leg];[v1][leg]overlay=0:{SUB_Y}:shortest=1[v2]"
+                   f";[v2]fade=t=out:st={max(fim - ini - FADE, 0):.3f}:d={FADE}[v]")
+        parcial = tmp / "saida.mp4"   # só substitui o Short anterior se terminar; parar não o estraga
         cmd = ["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{ini:.3f}", "-t", f"{fim - ini:.3f}",
                "-i", str(video), "-i", str(faixa),
                "-f", "concat", "-safe", "0", "-i", str(lista)]
@@ -734,40 +890,70 @@ def renderizar(video, c, words, destino, modo, musica=None, legendas=None):
             dur = fim - ini
             cmd += ["-stream_loop", "-1", "-i", str(musica)]
             # voz inteira; música baixa, que abaixa mais ainda quando há fala; entra e sai suave
-            cadeia += (f";[0:a]asplit=2[voz][sc];[3:a]loudnorm=I=-32:TP=-4:LRA=7,afade=t=in:d=1,"
+            cadeia += (f";[0:a]loudnorm=I=-16:TP=-1.5:LRA=11,volume={vol_voz}dB,asplit=2[voz][sc];"
+                       f"[3:a]loudnorm=I={min(-6.0, -27 + vol_mus)}:TP=-3:LRA=7,afade=t=in:d=1,"
                        f"afade=t=out:st={max(dur - 1.5, 0):.2f}:d=1.5[m];"
                        f"[m][sc]sidechaincompress=threshold=0.03:ratio=8:attack=20:release=400[duck];"
-                       f"[voz][duck]amix=inputs=2:duration=first:normalize=0[a]")
-        cmd += ["-filter_complex", cadeia, "-map", "[v]", "-map", "[a]" if musica else "0:a:0?",
+                       f"[voz][duck]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[a0]")
+        else:
+            cadeia += f";[0:a]volume={vol_voz}dB,alimiter=limit=0.95[a0]"
+        cadeia += f";[a0]afade=t=out:st={max(fim - ini - FADE, 0):.3f}:d={FADE}[a]"
+        cmd += ["-filter_complex", cadeia, "-map", "[v]", "-map", "[a]",
                "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
                "-r", "30", "-c:a", "aac", "-b:a", "160k", "-t", f"{fim - ini:.3f}",
-               "-movflags", "+faststart", "-progress", "pipe:1", "-nostats", str(destino)]
+               "-movflags", "+faststart", "-progress", "pipe:1", "-nostats", str(parcial)]
         total_us = (fim - ini) * 1e6
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         ultimo = -1
-        for linha in proc.stdout:
-            if linha.startswith("out_time_us="):
-                try:
-                    pct = min(99, int(int(linha.split("=")[1]) / total_us * 100))
-                except ValueError:
-                    continue
-                if pct != ultimo:
-                    ultimo = pct
-                    print(f"\r  render {pct}%", end="", flush=True)
-        erro = proc.stderr.read()
-        if proc.wait() != 0:
-            raise RuntimeError(f"ffmpeg falhou: {erro[-500:]}")
+        try:
+            for linha in proc.stdout:
+                if linha.startswith("out_time_us="):
+                    try:
+                        pct = min(99, int(int(linha.split("=")[1]) / total_us * 100))
+                    except ValueError:
+                        continue
+                    if pct != ultimo:
+                        ultimo = pct
+                        print(f"\r  render {pct}%", end="", flush=True)
+            erro = proc.stderr.read()
+            if proc.wait() != 0:
+                raise RuntimeError(f"ffmpeg falhou: {erro[-500:]}")
+        finally:
+            if proc.poll() is None:   # interrompido: não deixa o ffmpeg rodando solto
+                proc.kill()
+        shutil.move(str(parcial), str(destino))
         print("\r  render 100%", flush=True)
+
+
+def previa(video, c, words, destino, modo, ajustes=None):
+    """PNG 1080x1920 de como o Short fica: quadro do vídeo com o filtro, faixa de comentário e uma legenda."""
+    aj = ajustes or {}
+    filtro = FILTROS.get(aj.get("filtro") or "", "")
+    ini, fim = c["inicio"], c["fim"]
+    grupos = agrupar_palavras([w for w in words if ini <= w["start"] < fim])
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        faixa, leg = tmp / "faixa.png", tmp / "leg.png"
+        faixa_comentario(c["comentario"], faixa)
+        g = grupos[len(grupos) // 3] if grupos else [{"w": "LEGENDA", "start": 0, "end": 1}]
+        img_legenda(g, min(1, len(g) - 1), leg)
+        sw, sh = dimensoes(video)
+        cadeia, topo = cadeia_base(modo, sw, sh, filtro)
+        cadeia += f";[{topo}][1:v]overlay=0:{BAND_TOP}[v1];[v1][2:v]overlay=0:{SUB_Y}[v]"
+        t = ini + (fim - ini) / 3
+        run(["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{t:.3f}", "-i", str(video), "-i", str(faixa), "-i", str(leg),
+             "-filter_complex", cadeia, "-map", "[v]", "-frames:v", "1", str(destino)])
 
 
 # ------------------------------------------------------------------- principal
 def main():
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))  # "Parar" limpa os temporários
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
     ap.add_argument("video", nargs="?")
     ap.add_argument("--qtd", type=int, default=5, help="quantidade de Shorts")
-    ap.add_argument("--min", type=int, default=20, dest="mn", help="duração mínima (s)")
-    ap.add_argument("--max", type=int, default=55, dest="mx", help="duração máxima (s)")
-    ap.add_argument("--modelo-whisper", default="small", help="tiny/base/small/medium/large-v3")
+    ap.add_argument("--min", type=int, default=60, dest="mn", help="duração mínima (s)")
+    ap.add_argument("--max", type=int, default=60, dest="mx", help="duração máxima (s)")
+    ap.add_argument("--modelo-whisper", default="medium", help="tiny/base/small/medium/large-v3")
     ap.add_argument("--modo", choices=["fundo", "preencher"], default="fundo",
                     help="fundo: vídeo inteiro sobre fundo desfocado; preencher: corta o centro")
     ap.add_argument("--saida", help="pasta de saída (padrão: shorts_<nome do vídeo>)")
@@ -817,3 +1003,4 @@ def main():
 
 if __name__ == "__main__":
     main()
+

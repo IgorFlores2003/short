@@ -13,11 +13,13 @@ export interface Corte {
   texto?: string;
 }
 export interface Legenda { ini: number; fim: number; texto: string; }
-export interface Projeto { nome: string; shorts: Corte[]; }
+export interface Projeto { nome: string; shorts: Corte[]; fonte: string; sync: number; vol_voz: number; vol_musica: number; filtro: string; }
+export const FILTROS = ['Nenhum', 'Quente', 'Frio', 'Cinema', 'Vívido', 'Suave', 'Vintage', 'Preto e branco'];
+export const FONTES = ['Arial Black', 'Impact', 'Arial Bold', 'Verdana Bold', 'Trebuchet Bold', 'Tahoma Bold', 'DIN Condensed', 'DIN Alternate', 'Georgia Bold', 'Comic Sans Bold'];
 export interface Progresso { etapa: number; pct: number; texto: string; restante: number | null; decorrido: number; }
-export interface Job { rodando: boolean; titulo: string; log: string[]; ok: boolean | null; progresso: Progresso; }
+export interface Job { rodando: boolean; titulo: string; log: string[]; ok: boolean | null; parado?: boolean; progresso: Progresso; }
 export interface Perfil { nome?: string; linkedin?: string; }
-export interface Estado { job: Job; projetos: Projeto[]; perfil: Perfil; }
+export interface Estado { fontes?: string[]; job: Job; projetos: Projeto[]; perfil: Perfil; }
 export interface Opcoes {
   video: string; qtd: number; min: number; max: number;
   modelo: string; modo: string; nomes: string; musica: string;
@@ -54,13 +56,31 @@ export class ApiService {
     return this.post('/api/salvar', { pasta, itens });
   }
   legendas(pasta: string, i: number) {
-    return this.http.get<{ grupos: Legenda[]; editado: boolean }>('/api/legendas', { params: { pasta, i } });
+    return this.http.get<{ grupos: Legenda[]; editado: boolean; inicio: number; duracao: number }>('/api/legendas', { params: { pasta, i } });
   }
   salvarLegendas(pasta: string, i: number, grupos: Legenda[]) {
     return this.post('/api/legendas', { pasta, i, grupos });
   }
   restaurarLegendas(pasta: string, i: number) {
     return this.post('/api/legendas/restaurar', { pasta, i });
+  }
+  pedido(pasta: string, descricao: string) {
+    return this.post('/api/pedido', { pasta, descricao });
+  }
+  ajustes(pasta: string, a: { vol_voz?: number; vol_musica?: number; filtro?: string }) {
+    return this.post('/api/ajustes', { pasta, ...a });
+  }
+  definirSync(pasta: string, sync: number) {
+    return this.post('/api/sync', { pasta, sync });
+  }
+  definirFonte(pasta: string, fonte: string) {
+    return this.post('/api/fonte', { pasta, fonte });
+  }
+  adicionarFonte(nome: string, dados: string) {
+    return this.post('/api/fonte/adicionar', { nome, dados });
+  }
+  excluirTodos(pasta: string) {
+    return this.post('/api/excluir', { pasta, todos: true });
   }
   excluir(pasta: string, i: number) {
     return this.post('/api/excluir', { pasta, i });

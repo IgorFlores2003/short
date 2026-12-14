@@ -35,6 +35,8 @@ const ETAPAS = ['Transcrição', 'Cenas', 'IA escolhe', 'Renderização'];
           </div>
         } @else if (job()!.ok === true) {
           <div class="msg ok">Pronto! Os Shorts estão logo abaixo.</div>
+        } @else if (job()!.parado) {
+          <div class="msg">Interrompido. Os Shorts continuam como estavam e já dá para renderizar de novo.</div>
         } @else if (job()!.ok === false) {
           <div class="msg err">Algo deu errado ou foi interrompido. Veja o registro acima.</div>
         }
