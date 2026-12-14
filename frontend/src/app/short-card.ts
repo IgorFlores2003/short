@@ -12,10 +12,10 @@ import { ApiService, Corte, Legenda } from './api.service';
     .leg .txt { display:flex; gap:6px; align-items:center; }
     .leg input.t { flex:1; min-width:0; padding:6px 8px; font-size:14px; }
     .leg .tempos { display:flex; flex-direction:column; gap:6px; font-size:12px; color:var(--mut); }
-    .step { display:grid; grid-template-columns:64px 36px 1fr 36px; align-items:center; gap:6px; }
+    .step { display:grid; grid-template-columns:58px 34px 1fr 34px; align-items:center; gap:6px; }
     .step button { width:100%; }
     .step button { padding:2px 9px; font-size:15px; line-height:1.2; background:var(--sec); color:var(--txt); border-color:var(--line); font-weight:500; }
-    .step output { text-align:center; font-size:13px; color:var(--txt); font-variant-numeric:tabular-nums; }
+    .step output { white-space:nowrap; text-align:center; font-size:13px; color:var(--txt); font-variant-numeric:tabular-nums; }
     .play { padding:4px 9px; font-size:13px; background:var(--sec); color:var(--txt); border-color:var(--line); font-weight:500; }
     .desloca { display:grid; grid-template-columns:1fr 1fr; gap:6px; margin:6px 0; font-size:12px; color:var(--mut); }
     .desloca span { grid-column:1 / -1; }
