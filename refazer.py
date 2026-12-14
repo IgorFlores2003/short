@@ -14,7 +14,7 @@ words = [w for s in segs for w in s["words"]]
 leg_arq = pasta / "legendas.json"
 editadas = json.loads(leg_arq.read_text()) if leg_arq.exists() else {}
 todos = json.loads((pasta / "selecao.json").read_text())
-fila = [(i, c) for i, c in enumerate(todos, 1) if not quais or i in quais]
+fila = [(i, c) for i, c in enumerate(todos, 1) if (not quais or i in quais) and not c.get("excluido")]
 for k, (i, c) in enumerate(fila, 1):
     c["comentario"] = g.sem_emoji(glos.corrigir_texto(c["comentario"])) or "Olha só isso"
     print(f"• Short {k}/{len(fila)}  (nº {i}): {c['comentario']}", flush=True)

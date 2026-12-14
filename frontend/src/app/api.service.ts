@@ -62,6 +62,9 @@ export class ApiService {
   restaurarLegendas(pasta: string, i: number) {
     return this.post('/api/legendas/restaurar', { pasta, i });
   }
+  excluir(pasta: string, i: number) {
+    return this.post('/api/excluir', { pasta, i });
+  }
   renderizar(pasta: string, indices: number[]) {
     return this.post('/api/renderizar', { pasta, indices });
   }

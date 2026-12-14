@@ -17,7 +17,7 @@ import { ShortCard } from './short-card';
       <div class="grid">
         @for (s of projeto().shorts; track s.i) {
           <app-short [short]="s" [pasta]="projeto().nome" [ocupado]="ocupado()"
-            (renderizar)="renderizar([$event])" />
+            (renderizar)="renderizar([$event])" (excluir)="excluir($event)" />
         }
       </div>
     </section>
@@ -30,6 +30,13 @@ export class ProjetoView {
   ocupado = computed(() => this.api.estado()?.job.rodando ?? false);
   titulo = computed(() => this.projeto().nome.replace('shorts_', '').replace(/_/g, ' '));
   todos = () => this.cards().map((c) => c.item());
+
+  excluir(i: number) {
+    this.api.excluir(this.projeto().nome, i).subscribe((r) => {
+      if (!r.ok) alert('Aguarde o processo atual terminar.');
+      this.api.atualizar();
+    });
+  }
 
   renderizar(itens: { i: number; comentario: string }[]) {
     const pasta = this.projeto().nome;

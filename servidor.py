@@ -208,6 +208,8 @@ def projetos():
             itens = json.loads(sel.read_text())
             shorts = []
             for i, c in enumerate(itens, 1):
+                if c.get("excluido"):
+                    continue
                 f = d / f"short_{i:02d}.mp4"
                 t = d / f"short_{i:02d}.txt"
                 shorts.append({"i": i, "texto": t.read_text() if t.exists() else "", "arquivo": f.name if f.exists() else None,
@@ -356,6 +358,22 @@ class H(BaseHTTPRequestHandler):
                 c["comentario"] = str(e["comentario"]).strip()[:120]
                 c.pop("emoji", None)
             sel.write_text(json.dumps(itens, ensure_ascii=False, indent=2))
+            return self._json({"ok": True})
+        if self.path == "/api/excluir":
+            pasta = (SAIDA / d["pasta"]).resolve()
+            if SAIDA.resolve() not in pasta.parents or not (pasta / "selecao.json").exists():
+                return self._json({"erro": "pasta"}, 400)
+            if job["rodando"]:
+                return self._json({"ok": False})
+            i = int(d["i"])
+            sel = pasta / "selecao.json"
+            itens = json.loads(sel.read_text())
+            if not 1 <= i <= len(itens):
+                return self._json({"erro": "índice"}, 400)
+            itens[i - 1]["excluido"] = True   # mantém a numeração dos demais Shorts
+            sel.write_text(json.dumps(itens, ensure_ascii=False, indent=2))
+            for ext in ("mp4", "txt"):
+                (pasta / f"short_{i:02d}.{ext}").unlink(missing_ok=True)
             return self._json({"ok": True})
         if self.path == "/api/renderizar":
             pasta = (SAIDA / d["pasta"]).resolve()

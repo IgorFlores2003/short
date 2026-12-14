@@ -734,7 +734,7 @@ def renderizar(video, c, words, destino, modo, musica=None, legendas=None):
             dur = fim - ini
             cmd += ["-stream_loop", "-1", "-i", str(musica)]
             # voz inteira; música baixa, que abaixa mais ainda quando há fala; entra e sai suave
-            cadeia += (f";[0:a]asplit=2[voz][sc];[3:a]volume=0.30,afade=t=in:d=1,"
+            cadeia += (f";[0:a]asplit=2[voz][sc];[3:a]loudnorm=I=-32:TP=-4:LRA=7,afade=t=in:d=1,"
                        f"afade=t=out:st={max(dur - 1.5, 0):.2f}:d=1.5[m];"
                        f"[m][sc]sidechaincompress=threshold=0.03:ratio=8:attack=20:release=400[duck];"
                        f"[voz][duck]amix=inputs=2:duration=first:normalize=0[a]")

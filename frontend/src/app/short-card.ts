@@ -21,7 +21,8 @@ import { ApiService, Corte, Legenda } from './api.service';
     }
     <div class="t"><b>Short {{ short().i }}</b><span>{{ mm(short().inicio) }}–{{ mm(short().fim) }} do original</span></div>
     <textarea [value]="rascunho()" (input)="rascunho.set(valor($event))"></textarea>
-    <button type="button" class="sec" [disabled]="ocupado()" (click)="renderizar.emit(item())">Salvar e renderizar</button>
+    <button type="button" class="sec" [disabled]="ocupado()" (click)="renderizar.emit(item())">Renderizar de novo</button>
+    <button type="button" class="sec" [disabled]="ocupado()" (click)="confirmarExcluir()">Excluir</button>
     <details (toggle)="abrirLegendas($event)">
       <summary>Editar legendas</summary>
       @if (carregando()) { <div class="nota">Carregando…</div> }
@@ -56,6 +57,7 @@ export class ShortCard {
   pasta = input.required<string>();
   ocupado = input(false);
   renderizar = output<{ i: number; comentario: string }>();
+  excluir = output<number>();
 
   private api = inject(ApiService);
   private vid = viewChild<ElementRef<HTMLVideoElement>>('vid');
@@ -77,6 +79,10 @@ export class ShortCard {
         if (c !== this.ultimoServidor) { this.ultimoServidor = c; this.rascunho.set(c); }
       });
     });
+  }
+
+  confirmarExcluir() {
+    if (confirm(`Excluir o Short ${this.short().i}?`)) this.excluir.emit(this.short().i);
   }
 
   copiar() {
