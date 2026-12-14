@@ -5,7 +5,7 @@ import { ShortCard } from './short-card';
 @Component({
   selector: 'app-projeto',
   imports: [ShortCard],
-  styles: `.btnarq { cursor:pointer; padding:6px 10px; border:1px solid var(--line); border-radius:4px; background:var(--sec); font-size:13px; font-weight:500; } .pedido { display:flex; gap:8px; margin:12px 0; flex-wrap:wrap; } .pedido input { flex:1; min-width:220px; } .ajustes { margin:12px 0; } .ajustes summary { cursor:pointer; font-size:14px; color:var(--mut); } .aj { display:flex; gap:20px; flex-wrap:wrap; align-items:flex-start; margin-top:10px; } .campos { display:flex; flex-direction:column; gap:12px; min-width:240px; flex:1; } .campos label { display:flex; flex-direction:column; gap:4px; font-size:13px; color:var(--mut); } .campos b { color:var(--txt); } .nota { font-size:12px; color:var(--mut); margin:0; } figure { margin:0; text-align:center; font-size:12px; color:var(--mut); } figure img { border-radius:8px; border:1px solid var(--line); height:auto; } .fundo { position:fixed; inset:0; background:rgba(0,0,0,.6); display:grid; place-items:center; z-index:50; padding:16px; } .modal { background:var(--card, #1c1c1e); color:var(--txt); border:1px solid var(--line); border-radius:12px; padding:20px; max-width:380px; width:100%; box-shadow:0 20px 60px rgba(0,0,0,.5); } .modal h3 { margin:0 0 8px; font-size:17px; } .modal p { margin:0 0 16px; color:var(--mut); font-size:14px; line-height:1.4; } .modal .row { justify-content:flex-end; } .perigo { background:#d93025; border-color:#d93025; color:#fff; } .fonte { display:flex; align-items:center; gap:6px; font-size:13px; color:var(--mut); } .fonte select { padding:6px 8px; } .fonte button { padding:4px 9px; } .fonte output { min-width:52px; text-align:center; color:var(--txt); }`,
+  styles: `.btnarq { cursor:pointer; padding:6px 10px; border:1px solid var(--line); border-radius:4px; background:var(--sec); font-size:13px; font-weight:500; } .pedido { display:flex; gap:8px; margin:12px 0; flex-wrap:wrap; } .pedido input { flex:1; min-width:220px; } .pedido input.ini { flex:none; min-width:0; width:190px; } .ajustes { margin:12px 0; } .ajustes summary { cursor:pointer; font-size:14px; color:var(--mut); } .aj { display:flex; gap:20px; flex-wrap:wrap; align-items:flex-start; margin-top:10px; } .campos { display:flex; flex-direction:column; gap:12px; min-width:240px; flex:1; } .campos label { display:flex; flex-direction:column; gap:4px; font-size:13px; color:var(--mut); } .campos b { color:var(--txt); } .nota { font-size:12px; color:var(--mut); margin:0; } figure { margin:0; text-align:center; font-size:12px; color:var(--mut); } figure img { border-radius:8px; border:1px solid var(--line); height:auto; } .fundo { position:fixed; inset:0; background:rgba(0,0,0,.6); display:grid; place-items:center; z-index:50; padding:16px; } .modal { background:var(--card, #1c1c1e); color:var(--txt); border:1px solid var(--line); border-radius:12px; padding:20px; max-width:380px; width:100%; box-shadow:0 20px 60px rgba(0,0,0,.5); } .modal h3 { margin:0 0 8px; font-size:17px; } .modal p { margin:0 0 16px; color:var(--mut); font-size:14px; line-height:1.4; } .modal .row { justify-content:flex-end; } .perigo { background:#d93025; border-color:#d93025; color:#fff; } .fonte { display:flex; align-items:center; gap:6px; font-size:13px; color:var(--mut); } .fonte select { padding:6px 8px; } .fonte button { padding:4px 9px; } .fonte output { min-width:52px; text-align:center; color:var(--txt); }`,
   template: `
     <section class="card">
       <div class="projhead">
@@ -30,9 +30,23 @@ import { ShortCard } from './short-card';
           <button type="button" [disabled]="ocupado()" (click)="renderizar(todos())">Salvar e renderizar todos</button>
         </div>
       </div>
+      <details class="ajustes" (toggle)="abrirPost($event)">
+        <summary>Postagem no YouTube (filme, onde assistir, direitos autorais)</summary>
+        <div class="campos" style="max-width:560px;margin-top:10px">
+          <label>Nome do filme
+            <input [value]="filme()" (input)="filme.set(valor($event))" maxlength="120" placeholder="Ex.: Harry Potter e a Pedra Filosofal"></label>
+          <label>Onde assistir (opcional)
+            <input [value]="onde()" (input)="onde.set(valor($event))" maxlength="300"
+              placeholder="Ex.: Max, Prime Video. Em branco = link de busca (JustWatch)"></label>
+          <p class="nota">Cada Short tem título, descrição, onde assistir, aviso de direitos autorais e hashtags prontos para copiar. A lista de serviços muda com o tempo, por isso o padrão é um link que mostra onde o filme está hoje.</p>
+          <div><button type="button" class="sec" [disabled]="ocupado()" (click)="salvarPost()">Atualizar textos de todos os Shorts</button></div>
+        </div>
+      </details>
       <form class="pedido" (submit)="$event.preventDefault(); pedir()">
         <input [value]="desc()" (input)="desc.set(valor($event))" maxlength="300" [disabled]="ocupado()"
           placeholder="Quer uma cena específica? Ex.: quando o Harry conhece o Rony" aria-label="Cena que você quer">
+        <input class="ini" [value]="inicioMan()" (input)="inicioMan.set(valor($event))" maxlength="8" [disabled]="ocupado()"
+          placeholder="Início (opcional) ex.: 70:30" title="Se você sabe o minuto em que a cena começa, informe: o Short começa exatamente aí. Útil para cenas de ação, quase sem fala." aria-label="Minuto de início (opcional)">
         <button type="submit" [disabled]="ocupado() || desc().trim().length < 3">Criar Short dessa cena</button>
       </form>
       <details class="ajustes" (toggle)="abrirAjustes($event)">
@@ -93,12 +107,30 @@ export class ProjetoView {
   todos = () => this.cards().map((c) => c.item());
 
   desc = signal('');
+  inicioMan = signal('');
+  filme = signal('');
+  onde = signal('');
+  abrirPost(e: Event) {
+    if ((e.target as HTMLDetailsElement).open && !this.filme()) {
+      this.filme.set(this.projeto().filme ?? '');
+      this.onde.set(this.projeto().onde ?? '');
+    }
+  }
+  salvarPost() {
+    this.api.postagem(this.projeto().nome, this.filme().trim(), this.onde().trim()).subscribe((r) => {
+      if (!r.ok) alert('Já existe um processo rodando.');
+      this.api.atualizar();
+    });
+  }
   valor(e: Event) { return (e.target as HTMLInputElement).value; }
   pedir() {
-    this.api.pedido(this.projeto().nome, this.desc().trim()).subscribe((r) => {
-      if (!r.ok) alert(r.erro ?? 'Já existe um processo rodando.');
-      else this.desc.set('');
-      this.api.atualizar();
+    this.api.pedido(this.projeto().nome, this.desc().trim(), this.inicioMan().trim()).subscribe({
+      next: (r) => {
+        if (!r.ok) alert(r.erro ?? 'Já existe um processo rodando.');
+        else { this.desc.set(''); this.inicioMan.set(''); }
+        this.api.atualizar();
+      },
+      error: (e) => alert(e.error?.erro ?? 'Não foi possível criar o Short.'),
     });
   }
   fontes = computed(() => this.api.estado()?.fontes ?? FONTES);

@@ -22,5 +22,5 @@ for k, (i, c) in enumerate(fila, 1):
     print(f"• Short {k}/{len(fila)}  (nº {i}): {c['comentario']}", flush=True)
     g.renderizar(Path(meta["video"]), c, words, pasta / f"short_{i:02d}.mp4", meta.get("modo", "fundo"), g.escolher_musica(meta.get("musica", "auto"), i),
                  editadas.get(str(i)), float(meta.get("sync", 0)),
-                 {k: meta.get(k) for k in ("vol_voz", "vol_musica", "filtro") if meta.get(k) is not None})
+                 {k: meta.get(k) for k in ("vol_voz", "vol_musica", "filtro") if meta.get(k) is not None}, meta.get("mx"))
 print("Pronto!", flush=True)

@@ -409,7 +409,8 @@ def ajustar(c, segs, cortes, mn, mx, total):
     cand = [f for f in fins if f - ini <= mx]
     if not cand:
         return None
-    fim = min(cand, key=lambda f: abs(f - alvo))
+    # duração pedida quase fixa (mín ≈ máx): usa o fim de frase mais longo que cabe, em vez de ficar bem abaixo
+    fim = max(cand) if mx - mn <= 10 else min(cand, key=lambda f: abs(f - alvo))
     prox = min((s["start"] for s in segs if s["start"] >= fim), default=total)
     for x in cortes:  # só avança para um corte de cena se a fala já terminou
         if fim <= x <= min(fim + 1.0, prox):
@@ -687,7 +688,7 @@ def legendas_do_short(pasta, i):
     except (OSError, ValueError):
         meta = {}
     video = Path(meta["video"]) if meta.get("video") and Path(meta["video"]).is_file() else None
-    fim = fim_limpo(c["inicio"], c["fim"], words, duracao(video) if video else None)
+    fim = fim_limpo(c["inicio"], c["fim"], words, duracao(video) if video else None, meta.get("mx"))
     corte = {"inicio": c["inicio"], "duracao": round(fim - c["inicio"], 2)}
     if salvas is not None:
         return {"grupos": salvas, "editado": True, **corte}
@@ -746,7 +747,7 @@ def escolher_musica(modo, indice):
     return faixas[(indice - 1) % len(faixas)] if faixas else None
 
 
-def metadados(c, segs, glos, fonte):
+def dados_postagem(c, segs, glos, filme=""):
     """Título, descrição e hashtags para o YouTube Shorts (a IA escreve; você revisa)."""
     texto = " ".join(s["text"] for s in segs if c["inicio"] <= s["start"] < c["fim"])[:1500]
     r = ollama_json(f"""Você cria textos de postagem para YouTube Shorts em português do Brasil.
@@ -787,13 +788,60 @@ Responda APENAS JSON: {{"titulo":"","descricao":"","hashtags":["#..."]}}""")
                 and all(norm(x) in permitidos or norm(x) in comuns or len(x) <= 3 for x in partes)):
             tags.append("#" + h)
     tags = tags[:6]
-    if "#Shorts" not in tags:
-        tags.append("#Shorts")
-    return (f"{titulo[:100]}\n\n{desc}\n\nFonte: {fonte}. Todos os direitos pertencem aos detentores.\n\n"
+    return {"titulo": titulo[:100], "descricao": desc, "tags": tags}
+
+
+def nome_filme(stem):
+    """Nome do filme a partir do nome do arquivo (tira 'comprimido', 'dublado', 'hd'... e os _)."""
+    n = re.sub(r"(?i)\b(comprimido|completo|dublado|legendado|hd|4k|1080p|720p)\b", "", stem.replace("_", " "))
+    return re.sub(r"\s+", " ", n).strip() or stem
+
+
+def hashtags_fixas(filme):
+    """Hashtags que valem para qualquer Short de filme + a do próprio filme (sem a palavra 'comprimido' etc.)."""
+    nome = re.sub(r"(?i)\b(comprimido|completo|dublado|legendado|hd|4k|1080p|720p)\b", "", filme)
+    nome = re.sub(r"[^\w ]|_", " ", nome).title().replace(" ", "")
+    return ([f"#{nome}"] if len(nome) > 2 else []) + ["#CenasDeFilmes", "#Filmes", "#Shorts"]
+
+
+def onde_assistir(filme, onde=""):
+    """Texto de 'onde assistir': o que você informou ou um link de busca por onde o filme está disponível."""
+    if onde.strip():
+        return onde.strip()
+    from urllib.parse import quote_plus
+    return f"https://www.justwatch.com/br/busca?q={quote_plus(filme)}  (mostra em quais serviços o filme está hoje)"
+
+
+def compor_postagem(d, filme, onde=""):
+    """Texto final para colar no YouTube: título, descrição, onde assistir, direitos autorais e hashtags."""
+    tags = list(dict.fromkeys(d.get("tags", []) + hashtags_fixas(filme)))[:10]
+    return (f"{d['titulo']}\n\n{d['descricao']}\n\n"
+            f"Cena do filme \"{filme}\". Assista ao filme completo: {onde_assistir(filme, onde)}\n\n"
+            f"Direitos autorais: cena de \"{filme}\", © de seus respectivos detentores. Este Short é um recorte curto, "
+            f"com comentário, publicado para divulgar a obra e sem fins comerciais, sem intenção de substituí-la. "
+            f"Se você é detentor dos direitos e deseja a remoção, entre em contato.\n\n"
             f"{' '.join(tags)}\n")
 
 
+def metadados(c, segs, glos, fonte, destino=None, onde=""):
+    """Texto de postagem. Com destino (um .mp4), guarda também os dados em .json para recompor sem a IA."""
+    d = dados_postagem(c, segs, glos, fonte)
+    if destino is not None:
+        Path(destino).with_suffix(".json").write_text(json.dumps(d, ensure_ascii=False, indent=1))
+    return compor_postagem(d, fonte, onde)
+
+
 # ----------------------------------------------------------- 5. render FFmpeg
+def band_y(modo, sw, sh, faixa):
+    """Posição vertical da faixa branca: colada no topo do vídeo (e não sobre o fundo desfocado).
+    No modo 'preencher' o vídeo ocupa a tela toda, então fica na posição fixa."""
+    if modo == "preencher":
+        return BAND_TOP
+    vh = int(round(sh * W / sw / 2) * 2)
+    topo_video = max(0, VIDEO_Y_CENTER - vh // 2)
+    return max(0, topo_video - Image.open(faixa).height)
+
+
 def cadeia_base(modo, sw, sh, filtro):
     """Parte do filtro ffmpeg que enquadra o vídeo em 1080x1920 e aplica o filtro de cor.
     Devolve (cadeia, rótulo da saída)."""
@@ -826,30 +874,32 @@ FILTROS = {  # nome mostrado -> filtro ffmpeg aplicado só ao vídeo (não às l
 FADE = 0.5   # fade out de vídeo e áudio no fim de cada Short
 
 
-def fim_limpo(ini, fim, words, total=None):
+def fim_limpo(ini, fim, words, total=None, mx=None):
     """Fim do Short numa hora certa: nunca no meio de uma palavra e, de preferência, no fim de uma frase.
     Procura o fim de frase mais próximo (até 3 s depois ou 6 s antes) e deixa uma folga curta de silêncio
-    para o fade out não pegar a fala. Sem palavras (ou sem fala no trecho), só respeita os limites do vídeo."""
+    para o fade out não pegar a fala. Com mx (duração pedida), usa o tempo que sobra: busca o fim de frase mais
+    perto de ini+mx, para o Short sair com a duração pedida e não bem menor. Sem palavras, só respeita o vídeo."""
     teto = total if total else fim + 8
-    ws = [w for w in words if ini <= w["start"] < fim + 8]
+    dur = fim - ini
+    ref = ini + mx if mx and mx > dur + 1 else fim   # onde o fim "ideal" deveria cair
+    ws = [w for w in words if ini <= w["start"] < max(fim, ref) + 8]
     if not [w for w in ws if w["start"] < fim]:
         return min(fim, teto)
     ends = (".", "?", "!", "…")
     frases = [w["end"] for w in ws if w["w"].rstrip("\"')»”").endswith(ends)]
-    dur = fim - ini
-    limite = max(dur, 60.0) + 0.5   # não estoura o tamanho pedido para chegar ao fim da frase
+    limite = (mx if mx else dur) + 0.5   # não estoura o tamanho pedido para chegar ao fim da frase
     cand = []
     for antes, depois, minimo in ((6, 3, 0.8), (14, 8, 0.6)):   # amplia a busca se não achar fim de frase
-        cand = [e for e in frases if fim - antes <= e <= fim + depois and dur * minimo <= e - ini <= limite]
+        cand = [e for e in frases if ref - antes <= e <= ref + depois and dur * minimo <= e - ini <= limite]
         if cand:
             break
     if not cand:   # sem fim de frase: usa uma pausa natural (vírgula ou silêncio entre palavras)
         pausas = [w["end"] for w, nx in zip(ws, ws[1:])
                   if nx["start"] - w["end"] >= 0.35 or w["w"].endswith((",", ";", ":"))]
         pausas += [ws[-1]["end"]] if ws else []
-        cand = [e for e in pausas if fim - 6 <= e <= fim + 4 and dur * 0.8 <= e - ini <= limite]
+        cand = [e for e in pausas if ref - 6 <= e <= ref + 4 and dur * 0.8 <= e - ini <= limite]
     if cand:
-        alvo = min(cand, key=lambda e: abs(e - fim))
+        alvo = min(cand, key=lambda e: abs(e - ref))
     else:   # sem fim de frase por perto: ao menos termina a palavra em andamento
         corte = [w for w in ws if w["start"] < fim <= w["end"]]
         alvo = corte[0]["end"] if corte else max(w["end"] for w in ws if w["start"] < fim)
@@ -863,14 +913,14 @@ def fim_limpo(ini, fim, words, total=None):
     return min(fim_final, teto)
 
 
-def renderizar(video, c, words, destino, modo, musica=None, legendas=None, sync=0.0, ajustes=None):
+def renderizar(video, c, words, destino, modo, musica=None, legendas=None, sync=0.0, ajustes=None, mx=None):
     """ajustes: {'vol_voz': dB, 'vol_musica': dB, 'filtro': nome de FILTROS}."""
     aj = ajustes or {}
     vol_voz = max(-20.0, min(20.0, float(aj.get("vol_voz", 0))))
     vol_mus = max(-20.0, min(20.0, float(aj.get("vol_musica", 0))))
     filtro = FILTROS.get(aj.get("filtro") or "", "")
     ini = c["inicio"]
-    fim = fim_limpo(ini, c["fim"], words, duracao(video))
+    fim = fim_limpo(ini, c["fim"], words, duracao(video), mx)
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         faixa = tmp / "faixa.png"
@@ -879,7 +929,7 @@ def renderizar(video, c, words, destino, modo, musica=None, legendas=None, sync=
         lista = trilha_legendas(grupos, ini, fim, tmp)
         sw, sh = dimensoes(video)
         cadeia, topo = cadeia_base(modo, sw, sh, filtro)
-        cadeia += (f";[{topo}][1:v]overlay=0:{BAND_TOP}[v1]"
+        cadeia += (f";[{topo}][1:v]overlay=0:{band_y(modo, sw, sh, faixa)}[v1]"
                    f";[2:v]fps=30,format=rgba[leg];[v1][leg]overlay=0:{SUB_Y}:shortest=1[v2]"
                    f";[v2]fade=t=out:st={max(fim - ini - FADE, 0):.3f}:d={FADE}[v]")
         parcial = tmp / "saida.mp4"   # só substitui o Short anterior se terminar; parar não o estraga
@@ -939,10 +989,77 @@ def previa(video, c, words, destino, modo, ajustes=None):
         img_legenda(g, min(1, len(g) - 1), leg)
         sw, sh = dimensoes(video)
         cadeia, topo = cadeia_base(modo, sw, sh, filtro)
-        cadeia += f";[{topo}][1:v]overlay=0:{BAND_TOP}[v1];[v1][2:v]overlay=0:{SUB_Y}[v]"
+        cadeia += f";[{topo}][1:v]overlay=0:{band_y(modo, sw, sh, faixa)}[v1];[v1][2:v]overlay=0:{SUB_Y}[v]"
         t = ini + (fim - ini) / 3
         run(["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{t:.3f}", "-i", str(video), "-i", str(faixa), "-i", str(leg),
              "-filter_complex", cadeia, "-map", "[v]", "-frames:v", "1", str(destino)])
+
+
+def melhor_quadro(video, ini, fim):
+    """Instante do trecho com o quadro mais nítido e bem iluminado (para a thumbnail). Ignora as pontas."""
+    a, b = ini + min(3.0, (fim - ini) * 0.1), fim - min(3.0, (fim - ini) * 0.1)
+    w, h = 160, 90
+    raw = run(["ffmpeg", "-loglevel", "error", "-ss", f"{a:.2f}", "-t", f"{b - a:.2f}", "-i", str(video), "-an",
+               "-vf", f"fps=1,scale={w}:{h}", "-pix_fmt", "gray", "-f", "rawvideo", "-"], capture_output=True).stdout
+    n = len(raw) // (w * h)
+    if n == 0:
+        return (ini + fim) / 2
+    quadros = np.frombuffer(raw[: n * w * h], dtype=np.uint8).reshape(n, h, w).astype(np.float32)
+    melhor, pont = 0, -1.0
+    for k, q in enumerate(quadros):
+        nitidez = float(np.abs(np.diff(q, axis=1)).mean() + np.abs(np.diff(q, axis=0)).mean())
+        luz = float(q.mean())
+        penal = 0.3 if (luz < 35 or luz > 220) else 1.0   # escuro ou estourado demais
+        if nitidez * penal > pont:
+            melhor, pont = k, nitidez * penal
+    return a + melhor + 0.5
+
+
+def thumbnails(video, c, pasta, i, modo, ajustes=None):
+    """Gera thumb_NN.jpg (1280x720, para o YouTube) e capa_NN.jpg (1080x1920, vertical) do Short."""
+    aj = ajustes or {}
+    filtro = FILTROS.get(aj.get("filtro") or "", "")
+    t = melhor_quadro(video, c["inicio"], c["fim"])
+    texto = (sem_emoji(c.get("comentario", "")) or "").strip().upper() or "ASSISTA ATÉ O FIM"
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        quadro = tmp / "q.png"
+        vf = ["scale=1280:720:force_original_aspect_ratio=increase", "crop=1280:720"]
+        if filtro:
+            vf.append(filtro)
+        run(["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{t:.3f}", "-i", str(video), "-frames:v", "1",
+             "-vf", ",".join(vf), str(quadro)])
+        im = Image.open(quadro).convert("RGBA")
+        # degradê escuro embaixo para o texto ler bem
+        grad = Image.new("RGBA", im.size, (0, 0, 0, 0))
+        gd = ImageDraw.Draw(grad)
+        for y in range(im.height // 3, im.height):
+            gd.line([(0, y), (im.width, y)], fill=(0, 0, 0, int(215 * (y - im.height / 3) / (im.height * 2 / 3))))
+        im = Image.alpha_composite(im, grad)
+        d = ImageDraw.Draw(im)
+        tam = 120
+        while True:   # maior fonte que cabe em até 2 linhas
+            f = fonte(tam)
+            linhas = quebrar(texto, f, im.width - 120)
+            if len(linhas) <= 2 or tam <= 54:
+                break
+            tam -= 6
+        lh = int(tam * 1.12)
+        y = im.height - 50 - lh * len(linhas)
+        for k, l in enumerate(linhas):
+            cor = (255, 221, 0, 255) if k == len(linhas) - 1 and len(linhas) > 1 else (255, 255, 255, 255)
+            larg = d.textlength(l, font=f)
+            d.text(((im.width - larg) / 2, y + k * lh), l, font=f, fill=cor,
+                   stroke_width=max(5, tam // 12), stroke_fill=(0, 0, 0, 255))
+        im.convert("RGB").save(pasta / f"thumb_{i:02d}.jpg", quality=92)
+        # capa vertical: o mesmo enquadramento do Short (faixa com o comentário + vídeo), sem legenda
+        faixa = tmp / "faixa.png"
+        faixa_comentario(c.get("comentario", ""), faixa)
+        sw, sh = dimensoes(video)
+        cadeia, topo = cadeia_base(modo, sw, sh, filtro)
+        cadeia += f";[{topo}][1:v]overlay=0:{band_y(modo, sw, sh, faixa)}[v]"
+        run(["ffmpeg", "-y", "-loglevel", "error", "-ss", f"{t:.3f}", "-i", str(video), "-i", str(faixa),
+             "-filter_complex", cadeia, "-map", "[v]", "-frames:v", "1", "-q:v", "2", str(pasta / f"capa_{i:02d}.jpg")])
 
 
 # ------------------------------------------------------------------- principal
@@ -970,7 +1087,7 @@ def main():
         sys.exit(f"Arquivo não encontrado: {video}")
     saida = Path(a.saida) if a.saida else Path(__file__).parent / "saida" / f"shorts_{video.stem}"
     saida.mkdir(parents=True, exist_ok=True)
-    (saida / "meta.json").write_text(json.dumps({"video": str(video), "modo": a.modo, "musica": a.musica}))
+    (saida / "meta.json").write_text(json.dumps({"video": str(video), "modo": a.modo, "musica": a.musica, "mx": a.mx}))
     total = duracao(video)
     print(f"Vídeo: {video.name} ({mmss(total)})")
 
@@ -994,8 +1111,8 @@ def main():
               f"{c['comentario']}")
         if c["fim"] - c["inicio"] > 60:
             print("  AVISO: passa de 60 s; o YouTube só trata como Short até o limite da sua conta.")
-        renderizar(video, c, words, nome, a.modo, escolher_musica(a.musica, i))
-        nome.with_suffix(".txt").write_text(metadados(c, segs, glos, video.stem.replace("_", " ")))
+        renderizar(video, c, words, nome, a.modo, escolher_musica(a.musica, i), mx=a.mx)
+        nome.with_suffix(".txt").write_text(metadados(c, segs, glos, nome_filme(video.stem), nome))
     print(f"\nPronto! {len(escolhidos)} Shorts em: {saida}")
     if not a.sem_abrir:
         subprocess.run(["open", str(saida)])

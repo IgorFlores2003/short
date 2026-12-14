@@ -27,6 +27,8 @@ import { ApiService, Corte, Legenda } from './api.service';
     .pv .cap .at { color:#ffdd00; }
     .pvctl { display:flex; gap:8px; align-items:center; margin-bottom:6px; }
     .pvctl input { flex:1; min-width:0; }
+    .th { width:100%; border-radius:6px; margin:8px 0; border:1px solid var(--line); }
+    .bt { padding:6px 10px; font-size:13px; border:1px solid var(--line); border-radius:4px; background:var(--sec); color:var(--txt); text-decoration:none; font-weight:500; }
     .acoes { display:flex; gap:6px; flex-wrap:wrap; margin-top:6px; }
     .acoes button { padding:6px 10px; font-size:13px; }`,
   template: `
@@ -91,6 +93,19 @@ import { ApiService, Corte, Legenda } from './api.service';
         </div>
       }
     </details>
+    <details>
+      <summary>Thumbnail</summary>
+      @if (short().thumb) {
+        <img class="th" [src]="'/media/' + pasta() + '/' + short().thumb + '?v=' + short().tv" alt="Thumbnail do Short">
+        <div class="acoes">
+          <a class="bt" [href]="'/media/' + pasta() + '/' + short().thumb + '?v=' + short().tv" [download]="'thumb_' + short().i + '.jpg'">Baixar thumb 16:9</a>
+          <a class="bt" [href]="'/media/' + pasta() + '/' + short().capa + '?v=' + short().tv" [download]="'capa_' + short().i + '.jpg'">Baixar capa vertical</a>
+        </div>
+      }
+      <div class="nota">O quadro mais nítido do Short com o comentário em letras grandes. Usa a fonte e o filtro do projeto.</div>
+      @if (erroThumb()) { <div class="nota">{{ erroThumb() }}</div> }
+      <button type="button" class="sec" [disabled]="gerandoThumb()" (click)="gerarThumb()">{{ gerandoThumb() ? 'Gerando…' : (short().thumb ? 'Gerar de novo' : 'Gerar thumbnail') }}</button>
+    </details>
     @if (short().texto) {
       <details>
         <summary>Texto para postar</summary>
@@ -131,6 +146,16 @@ export class ShortCard {
   erroLeg = signal(false);
   rascunho = signal('');
   copiado = signal(false);
+  gerandoThumb = signal(false);
+  erroThumb = signal('');
+  gerarThumb() {
+    this.gerandoThumb.set(true);
+    this.erroThumb.set('');
+    this.api.thumb(this.pasta(), this.short().i).subscribe({
+      next: () => { this.gerandoThumb.set(false); this.api.atualizar(); },
+      error: (e) => { this.gerandoThumb.set(false); this.erroThumb.set(e.error?.erro ?? 'Não foi possível gerar.'); },
+    });
+  }
   private ultimoServidor: string | undefined;
   url = computed(() => `/media/${encodeURIComponent(this.pasta())}/${this.short().arquivo}?v=${this.short().v}#t=0.1`);
   item = () => ({ i: this.short().i, comentario: this.rascunho() });

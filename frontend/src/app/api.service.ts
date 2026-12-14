@@ -11,9 +11,12 @@ export interface Corte {
   final?: number;
   motivo?: string;
   texto?: string;
+  thumb?: string | null;
+  capa?: string | null;
+  tv?: number;
 }
 export interface Legenda { ini: number; fim: number; texto: string; }
-export interface Projeto { nome: string; shorts: Corte[]; fonte: string; sync: number; vol_voz: number; vol_musica: number; filtro: string; }
+export interface Projeto { nome: string; shorts: Corte[]; fonte: string; sync: number; vol_voz: number; vol_musica: number; filtro: string; filme: string; onde: string; }
 export const FILTROS = ['Nenhum', 'Quente', 'Frio', 'Cinema', 'Vívido', 'Suave', 'Vintage', 'Preto e branco'];
 export const FONTES = ['Arial Black', 'Impact', 'Arial Bold', 'Verdana Bold', 'Trebuchet Bold', 'Tahoma Bold', 'DIN Condensed', 'DIN Alternate', 'Georgia Bold', 'Comic Sans Bold'];
 export interface Progresso { etapa: number; pct: number; texto: string; restante: number | null; decorrido: number; }
@@ -64,8 +67,8 @@ export class ApiService {
   restaurarLegendas(pasta: string, i: number) {
     return this.post('/api/legendas/restaurar', { pasta, i });
   }
-  pedido(pasta: string, descricao: string) {
-    return this.post('/api/pedido', { pasta, descricao });
+  pedido(pasta: string, descricao: string, inicio = '') {
+    return this.post('/api/pedido', { pasta, descricao, inicio });
   }
   ajustes(pasta: string, a: { vol_voz?: number; vol_musica?: number; filtro?: string }) {
     return this.post('/api/ajustes', { pasta, ...a });
@@ -75,6 +78,12 @@ export class ApiService {
   }
   definirFonte(pasta: string, fonte: string) {
     return this.post('/api/fonte', { pasta, fonte });
+  }
+  postagem(pasta: string, filme: string, onde: string) {
+    return this.post('/api/postagem', { pasta, filme, onde });
+  }
+  thumb(pasta: string, i: number) {
+    return this.post('/api/thumb', { pasta, i });
   }
   adicionarFonte(nome: string, dados: string) {
     return this.post('/api/fonte/adicionar', { nome, dados });

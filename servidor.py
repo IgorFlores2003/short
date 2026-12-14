@@ -159,7 +159,7 @@ def iniciar_job(titulo, cmd):
         job.update(rodando=True, log=[], titulo=titulo, fim=0, ok=None, parado=False,
                    progresso={"etapa": -1, "pct": 0, "texto": "Iniciando", "restante": None, "decorrido": 0})
         pedido = any("pedido.py" in str(x) for x in cmd)
-        so_render = pedido or any("refazer.py" in str(x) for x in cmd)
+        so_render = pedido or any(("refazer.py" in str(x) or "texto.py" in str(x)) for x in cmd)
         if pedido:
             qtd = 1
         elif so_render:
@@ -217,16 +217,26 @@ def projetos():
                     continue
                 f = d / f"short_{i:02d}.mp4"
                 t = d / f"short_{i:02d}.txt"
+                th = d / f"thumb_{i:02d}.jpg"
                 shorts.append({"i": i, "texto": t.read_text() if t.exists() else "", "arquivo": f.name if f.exists() else None,
-                               "v": int(f.stat().st_mtime) if f.exists() else 0, **c})
+                               "v": int(f.stat().st_mtime) if f.exists() else 0,
+                               "thumb": th.name if th.exists() else None, "capa": f"capa_{i:02d}.jpg" if th.exists() else None,
+                               "tv": int(th.stat().st_mtime) if th.exists() else 0, **c})
             try:
                 meta = json.loads((d / "meta.json").read_text())
             except (OSError, ValueError):
                 meta = {}
             out.append({"nome": d.name, "shorts": shorts, "fonte": meta.get("fonte", "Arial Black"),
-                        "sync": meta.get("sync", 0), "vol_voz": meta.get("vol_voz", 0),
+                        "sync": meta.get("sync", 0),
+                        "filme": meta.get("filme") or nome_do_filme(meta.get("video", "")),
+                        "onde": meta.get("onde", ""), "vol_voz": meta.get("vol_voz", 0),
                         "vol_musica": meta.get("vol_musica", 0), "filtro": meta.get("filtro", "Nenhum")})
     return out
+
+
+def nome_do_filme(video):
+    import gerador
+    return gerador.nome_filme(Path(video).stem)
 
 
 def nomes_fontes():
@@ -371,7 +381,7 @@ class H(BaseHTTPRequestHandler):
                 ini = max(0, tam - int(m.group(2)))
         fim = min(fim, tam - 1)
         self.send_response(code)
-        self.send_header("Content-Type", "video/mp4")
+        self.send_header("Content-Type", mimetypes.guess_type(f.name)[0] or "application/octet-stream")
         self.send_header("Accept-Ranges", "bytes")
         self.send_header("Content-Length", str(fim - ini + 1))
         if code == 206:
@@ -506,6 +516,32 @@ class H(BaseHTTPRequestHandler):
                     (pasta / f"short_{i:02d}.{ext}").unlink(missing_ok=True)
             sel.write_text(json.dumps(itens, ensure_ascii=False, indent=2))
             return self._json({"ok": True})
+        if self.path == "/api/postagem":
+            pasta = (SAIDA / d["pasta"]).resolve()
+            if SAIDA.resolve() not in pasta.parents or not (pasta / "meta.json").exists():
+                return self._json({"erro": "pasta"}, 400)
+            mf = pasta / "meta.json"
+            meta = json.loads(mf.read_text())
+            meta["filme"] = str(d.get("filme", "")).strip()[:120]
+            meta["onde"] = str(d.get("onde", "")).strip()[:300]
+            mf.write_text(json.dumps(meta))
+            garantir_ollama()
+            ok = iniciar_job("Atualizando os textos de postagem", [PY, "-u", "texto.py", str(pasta)])
+            return self._json({"ok": ok})
+        if self.path == "/api/thumb":
+            pasta = (SAIDA / d["pasta"]).resolve()
+            if SAIDA.resolve() not in pasta.parents or not (pasta / "selecao.json").exists():
+                return self._json({"erro": "pasta"}, 400)
+            try:
+                import gerador
+                i = int(d["i"])
+                meta = json.loads((pasta / "meta.json").read_text())
+                c = json.loads((pasta / "selecao.json").read_text())[i - 1]
+                gerador.definir_fonte(meta.get("fonte"))
+                gerador.thumbnails(Path(meta["video"]), c, pasta, i, meta.get("modo", "fundo"), meta)
+            except Exception as e:
+                return self._json({"erro": f"Não consegui gerar a thumbnail: {e}"}, 500)
+            return self._json({"ok": True})
         if self.path == "/api/pedido":
             pasta = (SAIDA / d["pasta"]).resolve()
             desc = str(d.get("descricao", "")).strip()[:300]
@@ -513,8 +549,15 @@ class H(BaseHTTPRequestHandler):
                 return self._json({"erro": "pasta"}, 400)
             if len(desc) < 3:
                 return self._json({"erro": "Descreva a cena."}, 400)
+            inicio = ""
+            if str(d.get("inicio", "")).strip():
+                m = re.fullmatch(r"(?:(\d+):)?(\d{1,3}):(\d{1,2})|(\d+)", str(d["inicio"]).strip())
+                if not m:
+                    return self._json({"erro": "Início inválido. Use minuto:segundo, por exemplo 70:30."}, 400)
+                inicio = str(int(m[4])) if m[4] else str(int(m[1] or 0) * 3600 + int(m[2]) * 60 + int(m[3]))
             garantir_ollama()
-            ok = iniciar_job("Procurando a cena pedida", [PY, "-u", "pedido.py", str(pasta), desc])
+            ok = iniciar_job("Procurando a cena pedida" if not inicio else "Criando o Short",
+                             [PY, "-u", "pedido.py", str(pasta), desc, str(d.get("min") or 60), str(d.get("max") or 60), inicio])
             return self._json({"ok": ok})
         if self.path == "/api/renderizar":
             pasta = (SAIDA / d["pasta"]).resolve()
