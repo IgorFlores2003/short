@@ -12,8 +12,9 @@ export interface Corte {
   motivo?: string;
   texto?: string;
 }
+export interface Legenda { ini: number; fim: number; texto: string; }
 export interface Projeto { nome: string; shorts: Corte[]; }
-export interface Progresso { etapa: number; pct: number; texto: string; }
+export interface Progresso { etapa: number; pct: number; texto: string; restante: number | null; decorrido: number; }
 export interface Job { rodando: boolean; titulo: string; log: string[]; ok: boolean | null; progresso: Progresso; }
 export interface Perfil { nome?: string; linkedin?: string; }
 export interface Estado { job: Job; projetos: Projeto[]; perfil: Perfil; }
@@ -51,6 +52,15 @@ export class ApiService {
   abrir(pasta: string) { return this.post('/api/abrir', { pasta }); }
   salvar(pasta: string, itens: { i: number; comentario: string }[]) {
     return this.post('/api/salvar', { pasta, itens });
+  }
+  legendas(pasta: string, i: number) {
+    return this.http.get<{ grupos: Legenda[]; editado: boolean }>('/api/legendas', { params: { pasta, i } });
+  }
+  salvarLegendas(pasta: string, i: number, grupos: Legenda[]) {
+    return this.post('/api/legendas', { pasta, i, grupos });
+  }
+  restaurarLegendas(pasta: string, i: number) {
+    return this.post('/api/legendas/restaurar', { pasta, i });
   }
   renderizar(pasta: string, indices: number[]) {
     return this.post('/api/renderizar', { pasta, indices });

@@ -192,12 +192,33 @@ def transcrever(video, modelo, cache, glos=None):
 
 
 # ------------------------------------------------------------------ 2. cenas
-def detectar_cenas(video):
-    from scenedetect import ContentDetector, detect
-    print("• Detectando cenas (PySceneDetect)...")
-    cenas = detect(str(video), ContentDetector(threshold=27), show_progress=False)
-    cortes = [c[0].get_seconds() for c in cenas][1:]
-    print(f"  {len(cortes)} cortes de cena.")
+def detectar_cenas(video, cache):
+    if cache.exists():
+        print("• Cenas em cache, reutilizando.")
+        return json.loads(cache.read_text())
+    import threading
+    from scenedetect import ContentDetector, SceneManager, open_video
+    print("• Detectando cenas (PySceneDetect)...", flush=True)
+    vs = open_video(str(video))
+    sm = SceneManager()
+    sm.add_detector(ContentDetector(threshold=27))
+    total = max(vs.duration.get_seconds(), 1.0)
+    fim = threading.Event()
+
+    def mostrar():
+        ult = -1
+        while not fim.wait(2):
+            pct = int(min(vs.position.get_seconds() / total, 1) * 100)
+            if pct != ult:
+                ult = pct
+                print(f"\r  cenas {pct}%", end="", flush=True)
+
+    threading.Thread(target=mostrar, daemon=True).start()
+    sm.detect_scenes(vs, frame_skip=1)  # analisa 1 a cada 2 quadros: ~2x mais rápido
+    fim.set()
+    cortes = [c[0].get_seconds() for c in sm.get_scene_list()][1:]
+    cache.write_text(json.dumps(cortes))
+    print(f"\n  {len(cortes)} cortes de cena.")
     return cortes
 
 
@@ -354,12 +375,8 @@ Trecho ({c['fim'] - c['inicio']:.0f} segundos), com o tempo relativo entre colch
 Dê notas de 0 a 10 para: gancho (os 3 primeiros segundos prendem?), emocao (tensão, surpresa, emoção forte),
 humor, reviravolta (revelação, conflito ou mudança), autonomia (dá para entender sem ter visto o resto?).
 Nota 8 ou mais só para trechos realmente excepcionais. Conversa neutra, explicação ou apresentação fica abaixo de 5.
-Escreva "comentario": uma frase de até 70 caracteres que provoque reação (opinião forte, pergunta ou ironia),
-baseada SOMENTE no que acontece neste trecho. Sem emoji e sem hashtag.
-Nomes próprios permitidos (grafia exata): {glos.lista() or "nenhum"}. Cite um nome apenas se ele aparecer no trecho;
-se não tiver certeza de quem fala, não cite nome.
 "motivo": uma frase curta explicando a nota.
-Responda APENAS JSON: {{"gancho":0,"emocao":0,"humor":0,"reviravolta":0,"autonomia":0,"comentario":"","motivo":""}}"""
+Responda APENAS JSON: {{"gancho":0,"emocao":0,"humor":0,"reviravolta":0,"autonomia":0,"motivo":""}}"""
     r = ollama_json(prompt)
     if not isinstance(r, dict):
         r = {}
@@ -372,8 +389,7 @@ Responda APENAS JSON: {{"gancho":0,"emocao":0,"humor":0,"reviravolta":0,"autonom
     c["notas"] = {k: n(k) for k in ("gancho", "emocao", "humor", "reviravolta", "autonomia")}
     c["ia"] = round(0.25 * c["notas"]["gancho"] + 0.25 * c["notas"]["emocao"] + 0.15 * c["notas"]["humor"]
                     + 0.15 * c["notas"]["reviravolta"] + 0.20 * c["notas"]["autonomia"], 2)
-    com = sem_emoji(glos.corrigir_texto(str(r.get("comentario", ""))))
-    c["comentario"] = com[:90] if com else "Olha só isso"
+    c["comentario"] = "Olha só isso"
     c["motivo"] = str(r.get("motivo", "")).strip()[:160]
     return c
 
@@ -386,7 +402,7 @@ def ajustar(c, segs, cortes, mn, mx, total):
     for x in cortes:  # só recua para um corte de cena se isso não pegar a fala anterior
         if fim_anterior <= x <= ini and ini - x < 1.0:
             ini = x
-    fins = [s["end"] for s in segs if s["end"] > ini + mn * 0.7]
+    fins = [s["end"] for s in segs if s["end"] > ini + mn * 0.9]
     alvo = c["fim"]
     cand = [f for f in fins if f - ini <= mx]
     if not cand:
@@ -397,7 +413,38 @@ def ajustar(c, segs, cortes, mn, mx, total):
         if fim <= x <= min(fim + 1.0, prox):
             fim = x
     fim = min(fim + 0.35, total)
-    return {**c, "inicio": ini, "fim": fim} if fim - ini >= mn * 0.7 else None
+    return {**c, "inicio": ini, "fim": fim} if fim - ini >= mn * 0.9 else None
+
+
+META = re.compile(r"contexto|nota|trecho|cena a seguir|falta|surpresa negativa|tens[aã]o crescente", re.I)
+PARADAS = set("a o as os um uma de do da dos das em no na nos nas e é que se por para com mas ou já não sim eu você ele ela "
+              "isso esse essa este esta aqui ali lá foi vai vou tá tem ter ser são está mais muito".split())
+
+
+def comentar(c, segs, glos):
+    """Escreve o comentário do Short numa chamada própria: 4 opções, escolhe a mais ligada ao trecho."""
+    texto = " ".join(s["text"] for s in segs if c["inicio"] <= s["start"] < c["fim"])
+    r = ollama_json(f"""Você escreve o comentário curto que aparece em destaque no topo de um Short de filme, em português do Brasil.
+O que é dito no trecho: "{texto[:1200]}"
+
+Escreva 4 opções diferentes de comentário. Regras:
+- até 60 caracteres, tom de opinião, pergunta ou ironia que faz o espectador reagir;
+- cada opção deve citar algo CONCRETO do trecho (uma fala, um objeto, uma ação ou uma pessoa);
+- proibido: "tensão crescente", "surpresa", "falta contexto", "nota", "trecho", emoji, hashtag e explicar o que você está fazendo;
+- nomes próprios, só estes e só se aparecerem no trecho (grafia exata): {glos.lista() or "nenhum"}.
+Responda APENAS JSON: {{"opcoes":["...","...","...","..."]}}""")
+    ops = r.get("opcoes", []) if isinstance(r, dict) else []
+    palavras = {norm(w) for w in re.findall(r"\w{4,}", texto)} - PARADAS
+    melhor, pontos = None, -1
+    for o in ops:
+        o = sem_emoji(glos.corrigir_texto(str(o))).strip(" \"'")
+        if not o or len(o) > 80 or META.search(o):
+            continue
+        ligacao = len({norm(w) for w in re.findall(r"\w{4,}", o)} & palavras)
+        if ligacao > pontos:
+            melhor, pontos = o, ligacao
+    c["comentario"] = melhor or "Olha só isso"
+    return c
 
 
 def sobreposto(a, b, lim=0.4):
@@ -433,7 +480,9 @@ def selecionar(segs, cortes, qtd, mn, mx, total, glos, energia):
             escolhidos.append(c)
         if len(escolhidos) == qtd:
             break
+    print("• Escrevendo os comentários...")
     for c in escolhidos:
+        comentar(c, segs, glos)
         print(f"  nota {c['final']:.1f} (IA {c['ia']:.1f} · áudio/ritmo {c['h']:.1f}) "
               f"{mmss(c['inicio'])}  {c['comentario']}")
     if not escolhidos:  # plano B: divide em blocos
@@ -517,14 +566,54 @@ def img_legenda(grupo, ativa, destino):
     im.save(destino)
 
 
-def trilha_legendas(words, ini, fim, pasta):
+def grupos_de_palavras(words, ini, fim):
+    """Agrupa as palavras faladas entre ini e fim em legendas (tempos relativos ao início do Short)."""
+    rel = [{**w, "start": w["start"] - ini, "end": w["end"] - ini} for w in words if ini <= w["start"] < fim]
+    return agrupar_palavras(rel)
+
+
+def grupos_para_json(grupos):
+    return [{"ini": round(g[0]["start"], 2), "fim": round(g[-1]["end"], 2),
+             "texto": " ".join(w["w"] for w in g)} for g in grupos]
+
+
+def grupos_editados(legs):
+    """Legendas editadas pelo usuário [{ini, fim, texto}] -> grupos de palavras com tempo distribuído."""
+    saida = []
+    for l in legs:
+        pal = sem_emoji(str(l.get("texto", ""))).strip()[:40].split()
+        if not pal:
+            continue  # texto apagado = legenda removida
+        ini = float(l["ini"])
+        fim = max(float(l["fim"]), ini + 0.3)
+        passo = (fim - ini) / len(pal)
+        saida.append([{"w": p, "start": ini + k * passo, "end": ini + (k + 1) * passo}
+                      for k, p in enumerate(pal)])
+    return saida
+
+
+def legendas_do_short(pasta, i):
+    """Legendas de um Short: as editadas (legendas.json) ou as geradas pela transcrição."""
+    pasta = Path(pasta)
+    arq = pasta / "legendas.json"
+    salvas = json.loads(arq.read_text()).get(str(i)) if arq.exists() else None
+    if salvas is not None:
+        return {"grupos": salvas, "editado": True}
+    extra = (pasta / "nomes.txt").read_text() if (pasta / "nomes.txt").exists() else ""
+    glos = Glossario.carregar(extra)
+    segs = corrigir_segs(json.loads((pasta / "transcricao.json").read_text()), glos)
+    words = [w for s in segs for w in s["words"]]
+    c = json.loads((pasta / "selecao.json").read_text())[int(i) - 1]
+    return {"grupos": grupos_para_json(grupos_de_palavras(words, c["inicio"], c["fim"])), "editado": False}
+
+
+def trilha_legendas(grupos, ini, fim, pasta):
     """Cria um concat do ffmpeg: PNG de legenda (ou transparente) por intervalo."""
     vazio = pasta / "vazio.png"
     Image.new("RGBA", (W, 160), (0, 0, 0, 0)).save(vazio)
     eventos = []  # (t0, t1, arquivo)
     n = 0
-    for g in agrupar_palavras([{**w, "start": w["start"] - ini, "end": w["end"] - ini}
-                               for w in words if ini <= w["start"] < fim]):
+    for g in grupos:
         for i, w in enumerate(g):
             t0 = max(0.0, w["start"])
             t1 = g[i + 1]["start"] if i + 1 < len(g) else w["end"] + 0.15
@@ -617,13 +706,14 @@ Responda APENAS JSON: {{"titulo":"","descricao":"","hashtags":["#..."]}}""")
 
 
 # ----------------------------------------------------------- 5. render FFmpeg
-def renderizar(video, c, words, destino, modo, musica=None):
+def renderizar(video, c, words, destino, modo, musica=None, legendas=None):
     ini, fim = c["inicio"], c["fim"]
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         faixa = tmp / "faixa.png"
         faixa_comentario(c["comentario"], faixa)
-        lista = trilha_legendas(words, ini, fim, tmp)
+        grupos = grupos_editados(legendas) if legendas is not None else grupos_de_palavras(words, ini, fim)
+        lista = trilha_legendas(grupos, ini, fim, tmp)
         sw, sh = dimensoes(video)
         if modo == "preencher":   # corta o centro para ocupar 1080x1920 inteiro
             principal = f"[0:v]scale={W}:{H}:force_original_aspect_ratio=increase,crop={W}:{H}[base]"
@@ -704,7 +794,7 @@ def main():
     segs = corrigir_segs(transcrever(video, a.modelo_whisper, saida / "transcricao.json", glos), glos)
     if not segs:
         sys.exit("Whisper não encontrou fala no vídeo.")
-    cortes = detectar_cenas(video)
+    cortes = detectar_cenas(video, saida / "cenas.json")
     energia = energia_por_segundo(video, saida / "energia.npy")
     escolhidos = selecionar(segs, cortes, a.qtd, a.mn, a.mx, total, glos, energia)
     (saida / "selecao.json").write_text(json.dumps(escolhidos, ensure_ascii=False, indent=2))

@@ -11,10 +11,13 @@ extra = (pasta / "nomes.txt").read_text() if (pasta / "nomes.txt").exists() else
 glos = g.Glossario.carregar(extra)
 segs = g.corrigir_segs(json.loads((pasta / "transcricao.json").read_text()), glos)
 words = [w for s in segs for w in s["words"]]
+leg_arq = pasta / "legendas.json"
+editadas = json.loads(leg_arq.read_text()) if leg_arq.exists() else {}
 todos = json.loads((pasta / "selecao.json").read_text())
 fila = [(i, c) for i, c in enumerate(todos, 1) if not quais or i in quais]
 for k, (i, c) in enumerate(fila, 1):
     c["comentario"] = g.sem_emoji(glos.corrigir_texto(c["comentario"])) or "Olha só isso"
     print(f"• Short {k}/{len(fila)}  (nº {i}): {c['comentario']}", flush=True)
-    g.renderizar(Path(meta["video"]), c, words, pasta / f"short_{i:02d}.mp4", meta.get("modo", "fundo"), g.escolher_musica(meta.get("musica", "auto"), i))
+    g.renderizar(Path(meta["video"]), c, words, pasta / f"short_{i:02d}.mp4", meta.get("modo", "fundo"), g.escolher_musica(meta.get("musica", "auto"), i),
+                 editadas.get(str(i)))
 print("Pronto!", flush=True)

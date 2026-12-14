@@ -23,3 +23,4 @@ musicas/*
 .DS_Store
 .idea/
 .vscode/
+tempos.json

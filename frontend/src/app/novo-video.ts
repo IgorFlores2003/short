@@ -19,9 +19,9 @@ import { ApiService } from './api.service';
         <label>Qtd. de Shorts
           <input type="number" min="1" max="20" style="width:110px" [value]="qtd()" (input)="qtd.set(+valor($event))"></label>
         <label>Mín. (seg)
-          <input type="number" min="10" max="90" style="width:90px" [value]="min()" (input)="min.set(+valor($event))"></label>
+          <input type="number" min="10" max="90" style="width:90px" [value]="min()" (input)="min.set(+valor($event))" (blur)="ajustar()"></label>
         <label>Máx. (seg)
-          <input type="number" min="15" max="180" style="width:90px" [value]="max()" (input)="max.set(+valor($event))"></label>
+          <input type="number" min="15" max="180" style="width:90px" [value]="max()" (input)="max.set(+valor($event))" (blur)="ajustar()"></label>
         <label>Qualidade da transcrição
           <select (change)="modelo.set(valor($event))">
             <option value="small" [selected]="modelo() === 'small'">Rápida (small)</option>
@@ -60,6 +60,11 @@ export class NovoVideo {
   musica = signal('auto');
   ocupado = computed(() => this.api.estado()?.job.rodando ?? false);
 
+  ajustar() {
+    this.min.set(Math.max(10, Math.min(120, Math.round(this.min()) || 20)));
+    this.max.set(Math.max(this.min() + 10, Math.min(180, Math.round(this.max()) || 55)));
+  }
+
   valor(e: Event) { return (e.target as HTMLInputElement).value; }
 
   escolher() {
@@ -68,6 +73,10 @@ export class NovoVideo {
 
   gerar() {
     if (!this.video().trim()) { alert('Escolha um vídeo primeiro.'); return; }
+    // mantém os valores dentro de limites que fazem sentido (evita Short de 1 segundo)
+    this.qtd.set(Math.max(1, Math.min(20, Math.round(this.qtd()) || 5)));
+    this.min.set(Math.max(10, Math.min(120, Math.round(this.min()) || 20)));
+    this.max.set(Math.max(this.min() + 10, Math.min(180, Math.round(this.max()) || 55)));
     this.api.gerar({
       video: this.video().trim(), qtd: this.qtd(), min: this.min(), max: this.max(),
       modelo: this.modelo(), modo: this.modo(), nomes: this.nomes(), musica: this.musica(),

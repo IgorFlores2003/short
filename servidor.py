@@ -2,6 +2,7 @@
 """Front local do Gerador de Shorts. Abre no navegador: http://127.0.0.1:8765"""
 import json
 import mimetypes
+import os
 import re
 import subprocess
 import sys
@@ -10,65 +11,137 @@ import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import unquote
+from urllib.parse import parse_qs, unquote, urlparse
 
 import requests
 
 RAIZ = Path(__file__).parent
 SAIDA = RAIZ / "saida"
 DIST = RAIZ / "frontend" / "dist" / "frontend" / "browser"
-PORTA = 8765
+PORTA = int(os.environ.get("PORTA", 8765))
 PY = sys.executable
 
 job = {"rodando": False, "log": [], "titulo": "", "proc": None, "fim": 0, "ok": None,
-       "progresso": {"etapa": -1, "pct": 0, "texto": ""}}
-PESOS = [0.50, 0.05, 0.25, 0.20]   # transcrição, cenas, IA, renderização
+       "progresso": {"etapa": -1, "pct": 0, "texto": "", "restante": None, "decorrido": 0}}
+trava = threading.Lock()
+
+# Estimativa de tempo: segundos de processamento por segundo de vídeo em cada etapa
+# (transcrição, cenas, IA) e por Short na renderização. Aprende com cada execução (tempos.json).
+TEMPOS = RAIZ / "tempos.json"
+PRIOR = {"0": 0.07, "1": 0.08, "2": 0.06, "render": 15.0}
 _est = {}
 
 
+def _novo_est(so_render, qtd):
+    r = dict(PRIOR)
+    try:
+        r.update(json.loads(TEMPOS.read_text()))
+    except (OSError, ValueError):
+        pass
+    agora = time.time()
+    return {"ratios": r, "dur": 0.0, "qtd": qtd, "skip": {0, 1, 2} if so_render else set(),
+            "etapa": -1, "t0": agora, "t_etapa": agora, "feitos": {}, "sub": 0.0,
+            "texto": "Iniciando", "total": 0, "atual": 0, "pct_max": 0}
+
+
+def _etapa(n):
+    e, agora = _est, time.time()
+    if n == e["etapa"]:
+        return
+    if e["etapa"] >= 0:
+        e["feitos"][e["etapa"]] = agora - e["t_etapa"]
+    e["etapa"], e["t_etapa"], e["sub"] = n, agora, 0.0
+
+
 def acompanhar(linha):
-    """Lê as linhas do gerador e mantém etapa, porcentagem total e texto do momento."""
+    """Lê uma linha do gerador. Devolve True se for só progresso (não vai para o registro)."""
     e = _est
-    def fixa(etapa, sub, texto):
-        e["etapa"], e["sub"], e["texto"] = etapa, sub, texto
-    if "Transcrevendo" in linha:
-        fixa(0, 0.0, "Transcrevendo o áudio")
-    elif "Transcrição em cache" in linha:
-        fixa(0, 1.0, "Transcrição já pronta")
-    elif re.fullmatch(r"\d+%", linha):
-        fixa(0, int(linha[:-1]) / 100, f"Transcrevendo o áudio — {linha}")
-    elif "Detectando cenas" in linha:
-        fixa(1, 0.0, "Detectando cenas")
-    elif "IA local procurando" in linha:
-        fixa(2, 0.0, "IA procurando os melhores momentos")
-    elif (m := re.match(r"janela (\d+)/(\d+)", linha)):
-        fixa(2, 0.6 * int(m[1]) / int(m[2]), f"IA procurando momentos — janela {m[1]}/{m[2]}")
-    elif "Juiz da IA" in linha:
-        fixa(2, 0.6, "IA avaliando os finalistas")
-    elif (m := re.match(r"avaliando (\d+)/(\d+)", linha)):
-        fixa(2, 0.6 + 0.4 * int(m[1]) / int(m[2]), f"IA avaliando finalistas — {m[1]}/{m[2]}")
-    elif (m := re.match(r"• Short (\d+)/(\d+)", linha)):
-        e.update(etapa=3, atual=int(m[1]), total=int(m[2]), sub=0.0)
-        e["texto"] = f"Renderizando Short {m[1]}/{m[2]} — 0%"
-        e["render"] = True
-    elif (m := re.match(r"render (\d+)%", linha)) and e.get("etapa") == 3:
-        r = int(m[1]) / 100
-        e["sub"] = (e["atual"] - 1 + r) / e["total"]
-        e["texto"] = f"Renderizando Short {e['atual']}/{e['total']} — {m[1]}%"
-    elif linha.startswith("Pronto"):
-        e.update(etapa=4, sub=1.0, texto="Concluído")
-    else:
+    if not e:
         return False
-    et = e["etapa"]
-    if et >= 4:
-        g = 1.0
-    elif e.get("so_render") or (et == 3 and e.get("primeiro_render")):
-        g = e["sub"]
+
+    def fixa(etapa, sub, texto, silencioso=True):
+        _etapa(etapa)
+        e["sub"], e["texto"] = sub, texto
+        return silencioso
+
+    if (m := re.match(r"Vídeo: .*\((\d+):(\d+)\)", linha)):
+        e["dur"] = int(m[1]) * 60 + int(m[2])
+        return False
+    if "Transcrição em cache" in linha:
+        e["skip"].add(0)
+        return fixa(0, 1.0, "Transcrição já pronta", False)
+    if "Transcrevendo com" in linha:
+        return fixa(0, 0.0, "Transcrevendo o áudio", False)
+    if re.fullmatch(r"\d+%", linha):
+        return fixa(0, int(linha[:-1]) / 100, f"Transcrevendo o áudio — {linha}")
+    if "Cenas em cache" in linha:
+        e["skip"].add(1)
+        return fixa(1, 1.0, "Cenas já detectadas", False)
+    if "Detectando cenas" in linha:
+        return fixa(1, 0.0, "Detectando cenas", False)
+    if (m := re.match(r"cenas (\d+)%", linha)):
+        return fixa(1, int(m[1]) / 100, f"Detectando cenas — {m[1]}%")
+    if "IA local procurando" in linha:
+        return fixa(2, 0.0, "IA procurando os melhores momentos", False)
+    if (m := re.match(r"janela (\d+)/(\d+)", linha)):
+        return fixa(2, 0.6 * int(m[1]) / int(m[2]), f"IA procurando momentos — janela {m[1]}/{m[2]}")
+    if "Juiz da IA" in linha:
+        return fixa(2, 0.6, "IA avaliando os finalistas", False)
+    if (m := re.match(r"avaliando (\d+)/(\d+)", linha)):
+        return fixa(2, 0.6 + 0.4 * int(m[1]) / int(m[2]), f"IA avaliando finalistas — {m[1]}/{m[2]}")
+    if (m := re.match(r"• Short (\d+)/(\d+)", linha)):
+        _etapa(3)
+        e.update(atual=int(m[1]), total=int(m[2]), qtd=int(m[2]))
+        e["sub"] = (e["atual"] - 1) / e["total"]
+        e["texto"] = f"Renderizando Short {m[1]}/{m[2]} — 0%"
+        return False
+    if (m := re.match(r"render (\d+)%", linha)) and e["etapa"] == 3 and e["total"]:
+        e["sub"] = (e["atual"] - 1 + int(m[1]) / 100) / e["total"]
+        e["texto"] = f"Renderizando Short {e['atual']}/{e['total']} — {m[1]}%"
+        return True
+    return False
+
+
+def progresso_atual():
+    """Etapa, % total (baseada em tempo), texto e tempo restante estimado."""
+    e = _est
+    if not job["rodando"] or not e:
+        return job["progresso"]
+    agora = time.time()
+    decorrido = agora - e["t0"]
+    cur = e["etapa"]
+    if cur < 0:
+        return {"etapa": -1, "pct": 0, "texto": "Iniciando", "restante": None, "decorrido": int(decorrido)}
+    r, dur = e["ratios"], e["dur"]
+
+    def previsto(k):
+        if k in e["skip"]:
+            return 0.0
+        return r["render"] * max(e["qtd"], 1) if k == 3 else r[str(k)] * dur
+
+    sub, no_etapa = e["sub"], agora - e["t_etapa"]
+    if sub > 0.03 and no_etapa > 5:
+        resta = no_etapa * (1 - sub) / sub          # ritmo real desta etapa
     else:
-        g = sum(PESOS[:et]) + PESOS[et] * e["sub"]
-    job["progresso"] = {"etapa": min(et, 3) if et < 4 else 4, "pct": int(round(g * 100)), "texto": e["texto"]}
-    return True
-trava = threading.Lock()
+        resta = previsto(cur) * (1 - sub)
+    resta += sum(previsto(k) for k in range(cur + 1, 4))
+    pct = min(99, int(100 * decorrido / (decorrido + resta))) if decorrido + resta > 0 else 0
+    e["pct_max"] = max(e["pct_max"], pct)            # a barra nunca anda para trás
+    return {"etapa": cur, "pct": e["pct_max"], "texto": e["texto"],
+            "restante": int(resta), "decorrido": int(decorrido)}
+
+
+def aprender():
+    """Guarda o ritmo desta execução para estimar melhor as próximas."""
+    e = _est
+    r, novo = e["ratios"], {}
+    for k in (0, 1, 2):
+        if k not in e["skip"] and k in e["feitos"] and e["dur"] > 0:
+            novo[str(k)] = round(0.5 * r[str(k)] + 0.5 * e["feitos"][k] / e["dur"], 5)
+    if 3 in e["feitos"] and e["total"]:
+        novo["render"] = round(0.5 * r["render"] + 0.5 * e["feitos"][3] / e["total"], 2)
+    if novo:
+        TEMPOS.write_text(json.dumps({**r, **novo}))
 
 
 def garantir_ollama():
@@ -84,9 +157,14 @@ def iniciar_job(titulo, cmd):
         if job["rodando"]:
             return False
         job.update(rodando=True, log=[], titulo=titulo, fim=0, ok=None,
-                   progresso={"etapa": -1, "pct": 0, "texto": "Iniciando"})
+                   progresso={"etapa": -1, "pct": 0, "texto": "Iniciando", "restante": None, "decorrido": 0})
+        so_render = any("refazer.py" in str(x) for x in cmd)
+        if so_render:
+            qtd = len([x for x in str(cmd[-1]).split(",") if x]) or 5
+        else:
+            qtd = int(cmd[cmd.index("--qtd") + 1]) if "--qtd" in cmd else 5
         _est.clear()
-        _est["so_render"] = "refazer.py" in " ".join(map(str, cmd))
+        _est.update(_novo_est(so_render, qtd))
 
     def leitor():
         p = subprocess.Popen(cmd, cwd=RAIZ, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
@@ -99,7 +177,7 @@ def iniciar_job(titulo, cmd):
                 break
             if ch in "\r\n":
                 l = buf.strip()
-                if l and not acompanhar(l) or (l and not re.match(r"(render )?\d+%$|janela |avaliando ", l)):
+                if l and not acompanhar(l) and not l.startswith("objc["):
                     job["log"].append(l)
                 buf = ""
             else:
@@ -107,9 +185,14 @@ def iniciar_job(titulo, cmd):
         if buf.strip():
             acompanhar(buf.strip()) or job["log"].append(buf.strip())
         p.wait()
-        job.update(rodando=False, fim=time.time(), ok=(p.returncode == 0), proc=None)
-        if p.returncode == 0:
-            job["progresso"] = {"etapa": 4, "pct": 100, "texto": "Concluído"}
+        _etapa(99)
+        ok = p.returncode == 0
+        if ok:
+            aprender()
+        job.update(rodando=False, fim=time.time(), ok=ok, proc=None,
+                   progresso={"etapa": 4 if ok else job["progresso"].get("etapa", -1), "pct": 100 if ok else _est.get("pct_max", 0),
+                              "texto": "Concluído" if ok else "Interrompido", "restante": 0,
+                              "decorrido": int(time.time() - _est["t0"])})
 
     threading.Thread(target=leitor, daemon=True).start()
     return True
@@ -161,10 +244,20 @@ class H(BaseHTTPRequestHandler):
             return self._json({"erro": "host"}, 403)
         if not self.path.startswith(("/api/", "/media/")):
             return self.estatico(unquote(self.path.split("?")[0]))
+        if self.path.startswith("/api/legendas?"):
+            q = parse_qs(urlparse(self.path).query)
+            pasta = (SAIDA / q.get("pasta", [""])[0]).resolve()
+            if SAIDA.resolve() not in pasta.parents or not (pasta / "selecao.json").exists():
+                return self._json({"erro": "pasta"}, 400)
+            try:
+                import gerador
+                return self._json(gerador.legendas_do_short(pasta, int(q.get("i", ["1"])[0])))
+            except (ValueError, IndexError, OSError):
+                return self._json({"erro": "legendas indisponíveis"}, 400)
         if self.path == "/api/estado":
             self._json({"job": {"rodando": job["rodando"], "titulo": job["titulo"],
                                 "log": job["log"][-200:], "ok": job["ok"],
-                                "progresso": job["progresso"]},
+                                "progresso": progresso_atual()},
                         "projetos": projetos(), "perfil": perfil()})
         elif self.path.startswith("/media/"):
             self.media(unquote(self.path[7:].split("?")[0]))
@@ -241,9 +334,11 @@ class H(BaseHTTPRequestHandler):
             if not v.is_file():
                 return self._json({"erro": "Vídeo não encontrado."}, 400)
             garantir_ollama()
+            qtd = max(1, min(20, int(d.get("qtd") or 5)))
+            mn = max(10, min(120, int(d.get("min") or 20)))
+            mx = max(mn + 10, min(180, int(d.get("max") or 55)))
             cmd = [PY, "-u", "gerador.py", str(v), "--sem-abrir",
-                   "--qtd", str(int(d.get("qtd", 5))), "--min", str(int(d.get("min", 20))),
-                   "--max", str(int(d.get("max", 55))),
+                   "--qtd", str(qtd), "--min", str(mn), "--max", str(mx),
                    "--modelo-whisper", d.get("modelo", "small"),
                    "--modo", "preencher" if d.get("modo") == "preencher" else "fundo",
                    "--nomes", str(d.get("nomes", "")),
@@ -269,6 +364,20 @@ class H(BaseHTTPRequestHandler):
             qs = ",".join(str(int(x)) for x in d.get("indices", []))
             ok = iniciar_job("Renderizando de novo", [PY, "-u", "refazer.py", str(pasta), qs])
             return self._json({"ok": ok})
+        if self.path in ("/api/legendas", "/api/legendas/restaurar"):
+            pasta = (SAIDA / d["pasta"]).resolve()
+            if SAIDA.resolve() not in pasta.parents or not (pasta / "selecao.json").exists():
+                return self._json({"erro": "pasta"}, 400)
+            arq = pasta / "legendas.json"
+            todas = json.loads(arq.read_text()) if arq.exists() else {}
+            if self.path.endswith("restaurar"):
+                todas.pop(str(int(d["i"])), None)
+            else:
+                todas[str(int(d["i"]))] = [
+                    {"ini": float(g["ini"]), "fim": float(g["fim"]), "texto": str(g["texto"])[:40]}
+                    for g in d["grupos"]]
+            arq.write_text(json.dumps(todas, ensure_ascii=False, indent=1))
+            return self._json({"ok": True})
         if self.path == "/api/parar":
             if job["proc"]:
                 job["proc"].terminate()
